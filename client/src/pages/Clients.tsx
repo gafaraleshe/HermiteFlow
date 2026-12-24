@@ -4,20 +4,23 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Plus, Search, Users } from "lucide-react";
-import { useState, useMemo } from "react";
+import { Pager, PAGE_SIZE } from "@/components/Pager";
+import { useEffect, useState, useMemo } from "react";
 import { useLocation } from "wouter";
 
 export default function ClientsPage() {
   const [, setLocation] = useLocation();
   const [search, setSearch] = useState("");
+  const [offset, setOffset] = useState(0);
+  useEffect(() => setOffset(0), [search]);
 
   const queryInput = useMemo(
     () => ({
       search: search || undefined,
-      limit: 50,
-      offset: 0,
+      limit: PAGE_SIZE,
+      offset,
     }),
-    [search]
+    [search, offset]
   );
 
   const { data, isLoading } = trpc.clients.list.useQuery(queryInput);
@@ -28,19 +31,20 @@ export default function ClientsPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Clients</h1>
           <p className="text-muted-foreground text-sm mt-1">
-            Manage your client directory
+            The people and businesses you invoice
           </p>
         </div>
         <Button onClick={() => setLocation("/clients/new")} size="sm">
           <Plus className="h-4 w-4 mr-1.5" />
-          New Client
+          New client
         </Button>
       </div>
 
       <div className="relative max-w-sm">
         <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
         <Input
-          placeholder="Search clients..."
+          aria-label="Search clients"
+          placeholder="Name, email or company"
           value={search}
           onChange={e => setSearch(e.target.value)}
           className="pl-9"
@@ -58,9 +62,8 @@ export default function ClientsPage() {
           ) : !data || data.items.length === 0 ? (
             <div className="text-center py-12 text-muted-foreground">
               <Users className="h-10 w-10 mx-auto mb-3 opacity-40" />
-              <p className="text-sm font-medium">No clients found</p>
-              <p className="text-xs mt-1">
-                Add your first client to get started
+              <p className="text-sm font-medium">
+                {search ? "No clients match" : "No clients yet"}
               </p>
             </div>
           ) : (
@@ -88,7 +91,12 @@ export default function ClientsPage() {
                       onClick={() => setLocation(`/clients/${client.id}`)}
                     >
                       <td className="py-3 px-4 text-sm font-medium">
-                        {client.name}
+                        <button
+                          type="button"
+                          className="text-left underline-offset-2 hover:underline"
+                        >
+                          {client.name}
+                        </button>
                       </td>
                       <td className="py-3 px-4 text-sm text-muted-foreground">
                         {client.email}
@@ -108,6 +116,11 @@ export default function ClientsPage() {
               </table>
             </div>
           )}
+          <Pager
+            offset={offset}
+            total={data?.total ?? 0}
+            onChange={setOffset}
+          />
         </CardContent>
       </Card>
     </div>

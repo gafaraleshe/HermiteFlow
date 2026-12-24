@@ -15,7 +15,7 @@ import { TRPCError } from "@trpc/server";
 import { appRouter } from "../routers";
 import type { TrpcContext } from "../_core/context";
 import { requireApiKey, type RestRequest } from "./auth";
-import { handleError } from "./errors";
+import { handleError, sendError } from "./errors";
 import { openapiSpec } from "./openapi";
 
 type Body = Record<string, unknown>;
@@ -76,13 +76,14 @@ export function toCreateInvoice(body: Body) {
     clientId: body.client_id ?? body.clientId,
     issueDate: isoToMs(body.issue_date ?? body.issueDate, now),
     dueDate: isoToMs(body.due_date ?? body.dueDate, now + 30 * 86_400_000),
-    vatRate: body.tax_rate ?? body.vatRate ?? 20,
+    // Left out: the workspace's default VAT rate applies.
+    vatRate: body.tax_rate ?? body.vatRate,
     notes: body.notes ?? null,
     lineItems: items.map(li => ({
       description: li.description,
       quantity: Number(li.quantity),
       unitPrice: Number(li.unit_price ?? li.unitPrice),
-      ...(li.sort_order ?? li.sortOrder
+      ...((li.sort_order ?? li.sortOrder)
         ? { sortOrder: Number(li.sort_order ?? li.sortOrder) }
         : {}),
     })),
@@ -138,14 +139,42 @@ export function toCreateBooking(body: Body) {
   };
 }
 
+/** The scope a request needs, or null when any valid key will do. */
+export function scopeFor(method: string, path: string): string | null {
+  const area = path.split("/")[1];
+  if (area === "dashboard") return "invoices:read";
+  if (area !== "clients" && area !== "invoices" && area !== "bookings")
+    return null;
+  // Rendering a PDF changes nothing, even though one route uses POST.
+  const reads = method === "GET" || method === "HEAD" || path.endsWith("/pdf");
+  return `${area}:${reads ? "read" : "write"}`;
+}
+
+const requireScope: RequestHandler = (req, res, next) => {
+  const scopes = (req as RestRequest).apiCtx?.scopes ?? [];
+  const needed = scopeFor(req.method, req.path);
+  // Keys made without choosing scopes, and `owner` keys, can do everything.
+  // Write access includes read access.
+  if (
+    !needed ||
+    scopes.length === 0 ||
+    scopes.includes("owner") ||
+    scopes.includes(needed) ||
+    scopes.includes(needed.replace(":read", ":write"))
+  )
+    return next();
+  sendError(res, 403, "forbidden", `This API key needs the ${needed} scope.`);
+};
+
 export function createRestApi(auth: RequestHandler = requireApiKey): Router {
   const api = Router();
 
   // Public: the spec itself needs no key.
   api.get("/openapi.json", (_req, res) => res.json(openapiSpec));
 
-  // Everything else requires a valid API key.
+  // Everything else requires a valid API key, with a scope that covers it.
   api.use(auth);
+  api.use(requireScope);
 
   api.get(
     "/me",
@@ -192,7 +221,9 @@ export function createRestApi(auth: RequestHandler = requireApiKey): Router {
   api.get(
     "/clients/:id",
     asyncHandler(async (req, res) => {
-      res.json(await callerFor(req, res).clients.getById({ id: req.params.id }));
+      res.json(
+        await callerFor(req, res).clients.getById({ id: req.params.id })
+      );
     })
   );
 
@@ -247,7 +278,9 @@ export function createRestApi(auth: RequestHandler = requireApiKey): Router {
   api.get(
     "/invoices/:id",
     asyncHandler(async (req, res) => {
-      res.json(await callerFor(req, res).invoice.getById({ id: req.params.id }));
+      res.json(
+        await callerFor(req, res).invoice.getById({ id: req.params.id })
+      );
     })
   );
 
@@ -291,6 +324,7 @@ export function createRestApi(auth: RequestHandler = requireApiKey): Router {
           id: req.params.id,
           to: typeof body.to === "string" ? body.to : undefined,
           message: typeof body.message === "string" ? body.message : undefined,
+          reminder: body.reminder === true,
         })
       );
     })
@@ -299,9 +333,28 @@ export function createRestApi(auth: RequestHandler = requireApiKey): Router {
   api.post(
     "/invoices/:id/pdf",
     asyncHandler(async (req, res) => {
-      res.json(
-        await callerFor(req, res).invoice.generatePdf({ id: req.params.id })
+      const { filename } = await callerFor(req, res).invoice.generatePdf({
+        id: req.params.id,
+      });
+      res.json({ filename, pdfPath: `/api/v1/invoices/${req.params.id}/pdf` });
+    })
+  );
+
+  api.get(
+    "/invoices/:id/pdf",
+    asyncHandler(async (req, res) => {
+      const { filename, base64 } = await callerFor(
+        req,
+        res
+      ).invoice.generatePdf({
+        id: req.params.id,
+      });
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="${filename}"`
       );
+      res.send(Buffer.from(base64, "base64"));
     })
   );
 
@@ -341,7 +394,9 @@ export function createRestApi(auth: RequestHandler = requireApiKey): Router {
   api.get(
     "/bookings/:id",
     asyncHandler(async (req, res) => {
-      res.json(await callerFor(req, res).booking.getById({ id: req.params.id }));
+      res.json(
+        await callerFor(req, res).booking.getById({ id: req.params.id })
+      );
     })
   );
 

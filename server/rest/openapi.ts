@@ -84,7 +84,11 @@ export const openapiSpec = {
               enum: ["all", "draft", "sent", "paid", "overdue"],
             },
           },
-          { name: "client_id", in: "query", schema: { type: "string", format: "uuid" } },
+          {
+            name: "client_id",
+            in: "query",
+            schema: { type: "string", format: "uuid" },
+          },
         ],
         responses: { "200": paginated("Invoice"), "401": errRef() },
       },
@@ -110,7 +114,11 @@ export const openapiSpec = {
         tags: ["Invoices"],
         summary: "Update an invoice (not allowed once paid)",
         requestBody: jsonBody("InvoiceInput"),
-        responses: { "200": jsonRef("Invoice"), "404": errRef(), "409": errRef() },
+        responses: {
+          "200": jsonRef("Invoice"),
+          "404": errRef(),
+          "409": errRef(),
+        },
       },
       delete: {
         tags: ["Invoices"],
@@ -139,6 +147,10 @@ export const openapiSpec = {
                 properties: {
                   to: { type: "string", format: "email" },
                   message: { type: "string" },
+                  reminder: {
+                    type: "boolean",
+                    description: "Word the email as a payment reminder",
+                  },
                 },
               },
             },
@@ -158,13 +170,31 @@ export const openapiSpec = {
     },
     "/invoices/{id}/pdf": {
       parameters: [idParam()],
+      get: {
+        tags: ["Invoices"],
+        summary: "Download the invoice PDF",
+        responses: {
+          "200": {
+            description: "OK",
+            content: {
+              "application/pdf": {
+                schema: { type: "string", format: "binary" },
+              },
+            },
+          },
+          "404": errRef(),
+        },
+      },
       post: {
         tags: ["Invoices"],
-        summary: "Generate the invoice PDF",
+        summary: "Get the filename and download path of the invoice PDF",
         responses: {
           "200": jsonInline({
             type: "object",
-            properties: { pdfPath: { type: "string" } },
+            properties: {
+              filename: { type: "string" },
+              pdfPath: { type: "string" },
+            },
           }),
           "404": errRef(),
         },
@@ -273,7 +303,10 @@ export const openapiSpec = {
             description: "ISO date; defaults to today",
           },
           due_date: { type: "string", format: "date" },
-          tax_rate: { type: "number", default: 20 },
+          tax_rate: {
+            type: "number",
+            description: "VAT %. Defaults to the workspace's usual rate",
+          },
           notes: { type: "string", nullable: true },
           line_items: {
             type: "array",
@@ -347,7 +380,9 @@ function jsonRef(schema: string) {
   return {
     description: "OK",
     content: {
-      "application/json": { schema: { $ref: `#/components/schemas/${schema}` } },
+      "application/json": {
+        schema: { $ref: `#/components/schemas/${schema}` },
+      },
     },
   };
 }
@@ -358,7 +393,9 @@ function jsonBody(schema: string) {
   return {
     required: true,
     content: {
-      "application/json": { schema: { $ref: `#/components/schemas/${schema}` } },
+      "application/json": {
+        schema: { $ref: `#/components/schemas/${schema}` },
+      },
     },
   };
 }

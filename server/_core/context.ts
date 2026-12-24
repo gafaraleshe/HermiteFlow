@@ -5,7 +5,11 @@ import {
   type AuthUser,
 } from "../auth/clerk";
 import { isDevToken, verifyDevToken } from "../auth/devAuth";
-import { resolveActiveContext, type ActiveContext } from "../db";
+import {
+  describeDbError,
+  resolveActiveContext,
+  type ActiveContext,
+} from "../db";
 
 export type TrpcContext = {
   req: CreateExpressContextOptions["req"];
@@ -59,8 +63,7 @@ export async function createContext(
       );
     } catch (error) {
       console.error("[context] workspace resolution failed:", error);
-      authError =
-        error instanceof Error ? error.message : "Failed to load workspace";
+      authError = describeDbError(error);
     }
   }
 

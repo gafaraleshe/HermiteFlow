@@ -2,7 +2,7 @@
   "name": "hermite-labs",
   "version": "1.0.0",
   "private": true,
-  "description": "Hermite Labs \u2014 the parent site (hermitelabs.com) and HermiteFlow (flow.hermitelabs.com), served from one deployment.",
+  "description": "Hermite Labs — the parent site (hermitelabs.com) and HermiteFlow (flow.hermitelabs.com), served from one deployment.",
   "homepage": "https://hermitelabs.com",
   "repository": {
     "type": "git",
@@ -11,7 +11,7 @@
   "bugs": {
     "url": "https://github.com/gafaraleshe/hermite/issues"
   },
-  "author": "Gafar Aleshe (Hermite Labs) <hello@hermitelabs.com>",
+  "author": "Gafar Aleshe (Hermite Labs)",
   "type": "module",
   "license": "MIT",
   "scripts": {
@@ -32,8 +32,6 @@
     "db:pg:migrate": "drizzle-kit migrate --config drizzle.config.pg.ts"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.693.0",
-    "@aws-sdk/s3-request-presigner": "^3.693.0",
     "@clerk/backend": "^3.10.0",
     "@clerk/clerk-react": "^5.61.3",
     "@hookform/resolvers": "^5.2.2",
@@ -67,7 +65,6 @@
     "@trpc/client": "^11.6.0",
     "@trpc/react-query": "^11.6.0",
     "@trpc/server": "^11.6.0",
-    "axios": "^1.12.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
@@ -77,11 +74,11 @@
     "embla-carousel-react": "^8.6.0",
     "express": "^4.21.2",
     "input-otp": "^1.4.2",
-    "jose": "6.1.0",
     "lucide-react": "^0.453.0",
     "motion": "^12.42.2",
     "nanoid": "^5.1.5",
     "next-themes": "^0.4.6",
+    "pdfkit": "^0.19.1",
     "postgres": "^3.4.9",
     "react": "^19.2.7",
     "react-day-picker": "^9.11.1",
@@ -90,7 +87,6 @@
     "react-resizable-panels": "^3.0.6",
     "recharts": "^2.15.2",
     "sonner": "^2.0.7",
-    "streamdown": "^1.4.0",
     "superjson": "^1.13.3",
     "tailwind-merge": "^3.3.1",
     "tailwindcss-animate": "^1.0.7",
@@ -99,11 +95,9 @@
     "zod": "^4.1.12"
   },
   "devDependencies": {
-    "@builder.io/vite-plugin-jsx-loc": "^0.1.1",
     "@tailwindcss/typography": "^0.5.15",
     "@tailwindcss/vite": "^4.1.3",
     "@types/express": "4.17.21",
-    "@types/google.maps": "^3.58.1",
     "@types/node": "^24.7.0",
     "@types/pdfkit": "^0.17.6",
     "@types/react": "^19.2.1",
@@ -112,7 +106,6 @@
     "autoprefixer": "^10.4.20",
     "drizzle-kit": "^0.31.4",
     "esbuild": "^0.25.0",
-    "pdfkit": "^0.19.1",
     "postcss": "^8.4.47",
     "prettier": "^3.6.2",
     "tailwindcss": "^4.1.14",
@@ -120,7 +113,6 @@
     "tw-animate-css": "^1.4.0",
     "typescript": "5.9.3",
     "vite": "^7.1.7",
-    "vite-plugin-manus-runtime": "^0.0.57",
     "vitest": "^2.1.4",
     "yaml": "^2.9.0"
   },

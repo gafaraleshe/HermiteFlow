@@ -46,8 +46,8 @@
 :root {
   --font-sans: "Inter", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
-  --primary: #0007cd; /* HermiteFlow electric-blue accent */
-  --primary-foreground: oklch(0.98 0 0);
+  --primary: #0b7f72; /* HermiteFlow teal, dark enough for white text */
+  --primary-foreground: #ffffff;
   --sidebar-primary: oklch(0.5 0.2 260);
   --sidebar-primary-foreground: oklch(0.98 0 0);
   --chart-1: oklch(0.65 0.15 145);
@@ -72,7 +72,7 @@
   --destructive-foreground: oklch(0.985 0 0);
   --border: oklch(0.92 0.004 286.32);
   --input: oklch(0.92 0.004 286.32);
-  --ring: oklch(0.623 0.214 259.815);
+  --ring: #0b7f72;
   --sidebar: oklch(0.985 0 0);
   --sidebar-foreground: oklch(0.235 0.015 65);
   --sidebar-accent: oklch(0.967 0.001 286.375);
@@ -82,8 +82,8 @@
 }
 
 .dark {
-  --primary: #1a26ff; /* HermiteFlow electric-blue accent (dark) */
-  --primary-foreground: var(--color-blue-50);
+  --primary: #3adcc8; /* HermiteFlow teal */
+  --primary-foreground: #04201c;
   --sidebar-primary: var(--color-blue-500);
   --sidebar-primary-foreground: var(--color-blue-50);
   --background: oklch(0.141 0.005 285.823);
@@ -102,7 +102,7 @@
   --destructive-foreground: oklch(0.985 0 0);
   --border: oklch(1 0 0 / 10%);
   --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.488 0.243 264.376);
+  --ring: #3adcc8;
   --chart-1: var(--color-blue-300);
   --chart-2: var(--color-blue-500);
   --chart-3: var(--color-blue-600);
@@ -153,7 +153,7 @@
   --mkt-ink: var(--ink-900);
   --mkt-ink-muted: var(--ink-800);
   --mkt-ink-subtle: var(--ink-700);
-  --mkt-ink-tertiary: var(--ink-600);
+  --mkt-ink-tertiary: var(--ink-700); /* ink-600 is under 4.5:1 */
   --mkt-canvas: var(--ink-050);
   --mkt-surface-0: var(--ink-100);
   --mkt-surface-1: var(--ink-100);
@@ -203,7 +203,7 @@
 }
 
 :root:not(.dark) .mkt[data-product="flow"] {
-  --accent: #2bbfad;
+  --accent: #0b7f72; /* 5:1 on the light canvas, and under white text */
   --accent-ink: #ffffff;
 }
 

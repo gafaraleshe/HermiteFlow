@@ -25,9 +25,8 @@ Authorization: Bearer ifk_live_xxxxxxxxxxxxxxxxxxxxxxxx
 
 - Keys are created in **Settings → API keys** (admin/owner only).
 - The full key is shown **once**; we store only a SHA-256 hash plus a lookup `prefix`.
-- Each key is scoped to **one organization** and carries **scopes**
-  (`clients:read`, `clients:write`, `invoices:read`, `invoices:write`, `payments:read`).
-- Test keys use the `ifk_test_` prefix and hit test data / Stripe test mode.
+- Each key belongs to **one organization** and carries scopes, which are enforced:
+  `bookings:write` can only send bookings; `owner` (or no scopes) is full access.
 
 ---
 
@@ -36,12 +35,9 @@ Authorization: Bearer ifk_live_xxxxxxxxxxxxxxxxxxxxxxxx
 | Topic | Rule |
 |---|---|
 | Pagination | `?page=` (1-based) + `?limit=` (max 100, default 25); responses include `{ data, page, limit, total, total_pages }`. |
-| Filtering | e.g. `GET /invoices?status=overdue&client_id=...&from=2026-01-01`. |
-| Idempotency | Send `Idempotency-Key: <uuid>` on POST; we dedupe for 24h. |
+| Filtering | e.g. `GET /invoices?status=overdue&client_id=...`. |
 | Errors | HTTP status + `{ "error": { "code", "message", "details" } }`. |
-| Rate limits | Per key; headers `X-RateLimit-Limit/Remaining/Reset`. 429 on exceed. |
 | Timestamps | ISO-8601 UTC. |
-| Webhooks (outbound) | Subscribe to `invoice.paid`, `invoice.sent`, etc. (Phase 7). |
 
 ### Error codes
 `unauthorized` · `forbidden` · `not_found` · `validation_error` ·
@@ -69,6 +65,7 @@ PATCH  /v1/invoices/{id}           Update / change status (paid invoices are loc
 DELETE /v1/invoices/{id}           Delete (draft only)
 POST   /v1/invoices/{id}/send      Email to the client
 POST   /v1/invoices/{id}/pdf       Generate the rendered PDF (returns its path)
+GET    /v1/invoices/{id}/pdf       Download the PDF
 ```
 
 > Request bodies accept snake_case (`client_id`, `due_date`, `tax_rate`,
@@ -97,11 +94,9 @@ GET    /v1/payments/{id}           Retrieve a payment
 ```bash
 curl https://YOURDOMAIN/api/v1/invoices \
   -H "Authorization: Bearer ifk_live_..." \
-  -H "Idempotency-Key: 1b9d...-uuid" \
   -H "Content-Type: application/json" \
   -d '{
     "client_id": "c_123",
-    "currency": "GBP",
     "due_date": "2026-07-23",
     "tax_rate": 20,
     "line_items": [
@@ -125,10 +120,9 @@ curl https://YOURDOMAIN/api/v1/invoices \
 ```
 
 ```bash
-# then send it with a Stripe pay link attached
+# then email it to the client
 curl -X POST https://YOURDOMAIN/api/v1/invoices/in_456/send \
-  -H "Authorization: Bearer ifk_live_..." \
-  -d '{ "attach_payment_link": true }'
+  -H "Authorization: Bearer ifk_live_..."
 ```
 
 ---
@@ -143,7 +137,8 @@ curl -X POST https://YOURDOMAIN/api/v1/invoices/in_456/send \
 - The OpenAPI object in `server/rest/openapi.ts` is the single source of truth;
   `pnpm gen:openapi` writes `openapi.yaml`, and it is served at
   `/api/v1/openapi.json`.
-- Plan limits / idempotency / rate-limit headers are future work.
+- Creating past the free plan's limits fails while billing is switched on.
+- Idempotency keys and rate-limit headers are future work.
 
 ---
 

@@ -70,7 +70,7 @@ export function DevSignIn() {
 
       <button
         type="submit"
-        className="w-full rounded-lg bg-[var(--mkt-primary)] px-4 py-2.5 text-[14px] font-medium text-white transition-opacity hover:opacity-90"
+        className="w-full rounded-lg bg-[var(--mkt-primary)] px-4 py-2.5 text-[14px] font-medium text-[var(--accent-ink)] transition-opacity hover:opacity-90"
       >
         Sign in
       </button>

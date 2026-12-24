@@ -3,7 +3,9 @@ import express from "express";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { sql } from "drizzle-orm";
 import { appRouter } from "../routers";
-import { flagOverdueInvoicesAllOrgs } from "../db";
+import { billingEnabled, createBillingWebhook } from "../billing";
+import { createContactRouter } from "../contact";
+import { describeDbError, flagOverdueInvoicesAllOrgs } from "../db";
 import { createContext } from "./context";
 import { db, client, dbConfigError } from "../db/client";
 import { BOOTSTRAP_SQL } from "../db/bootstrap-sql";
@@ -13,8 +15,11 @@ import { DEV_AUTH_ENABLED, DEV_AUTH_MISCONFIGURED } from "../auth/devAuth";
 export function createApp() {
   const app = express();
 
-  app.use(express.json({ limit: "50mb" }));
-  app.use(express.urlencoded({ limit: "50mb", extended: true }));
+  // Before the JSON parser: its signature covers the raw bytes.
+  app.use("/api/webhooks/polar", createBillingWebhook());
+
+  app.use(express.json({ limit: "1mb" }));
+  app.use("/api/contact", createContactRouter());
 
   /**
    * Readiness probe — the first thing to hit when a deploy misbehaves.
@@ -74,7 +79,12 @@ export function createApp() {
           "organizations",
           "users",
         ];
-        schemaApplied = required.every(t => publicTables.includes(t));
+        // The newest column: catches a database that is a migration behind.
+        const newest = (await db.execute(
+          sql`select 1 from information_schema.columns where table_schema = 'public' and table_name = 'organizations' and column_name = 'payment_details'`
+        )) as unknown as unknown[];
+        schemaApplied =
+          newest.length > 0 && required.every(t => publicTables.includes(t));
 
         // NB: filter by schema — Supabase also has auth.users (always uuid).
         const rows = (await db.execute(
@@ -82,7 +92,7 @@ export function createApp() {
         )) as unknown as { data_type: string }[];
         usersIdType = rows[0]?.data_type ?? "table-missing";
       } catch (e) {
-        error = e instanceof Error ? e.message : String(e);
+        error = describeDbError(e);
       }
     }
 
@@ -118,7 +128,7 @@ export function createApp() {
       {
         name: "schema_applied",
         ok: schemaApplied,
-        fix: "Run drizzle/pg/apply.sql in the Supabase SQL Editor (or `pnpm db:pg:migrate`). Missing tables mean the CRM will fail at runtime.",
+        fix: "On an empty database, open /api/bootstrap-db once or run drizzle/pg/apply.sql in the Supabase SQL Editor. On one that already has tables, run the newest file in drizzle/pg (0002_*.sql).",
       },
       {
         name: "users_id_is_varchar",
@@ -135,6 +145,12 @@ export function createApp() {
         ok: c.ok,
         ...(c.ok ? {} : { fix: c.fix }),
       })),
+      // Optional: the app runs without these, with the feature switched off.
+      features: {
+        email: Boolean(process.env.RESEND_API_KEY),
+        billing: billingEnabled(),
+        overdueJob: Boolean(process.env.CRON_SECRET),
+      },
       ...(error ? { error } : {}),
       // Stated unconditionally when on: an unverified-sign-in mode is not
       // something to discover by reading the environment.
@@ -172,12 +188,10 @@ export function createApp() {
       )) as unknown as { table_name: string }[];
       res.json({ applied: true, tables: after.map(t => t.table_name) });
     } catch (e) {
-      res
-        .status(500)
-        .json({
-          applied: false,
-          error: e instanceof Error ? e.message : String(e),
-        });
+      res.status(500).json({
+        applied: false,
+        error: describeDbError(e),
+      });
     }
   });
 
@@ -199,9 +213,7 @@ export function createApp() {
       const flagged = await flagOverdueInvoicesAllOrgs();
       res.json({ flagged });
     } catch (e) {
-      res
-        .status(500)
-        .json({ error: e instanceof Error ? e.message : String(e) });
+      res.status(500).json({ error: describeDbError(e) });
     }
   });
 

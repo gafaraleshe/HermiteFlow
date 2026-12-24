@@ -282,11 +282,6 @@ Not blockers for going live, but worth knowing:
   the docs describe `X-RateLimit-*` headers, but nothing enforces limits yet.
 - **OpenAPI is 3.0.3 and hand-maintained** in `server/rest/openapi.ts`, rather
   than 3.1 generated from the route definitions. There is no Swagger/Scalar UI.
-- **Invoice PDF generation needs `BUILT_IN_FORGE_API_URL` /
-  `BUILT_IN_FORGE_API_KEY`** — a hosted storage proxy inherited from the
-  original scaffolding. Without them, `POST /api/v1/invoices/:id/pdf` returns
-  *"Storage proxy credentials missing"*. Everything else works. Replacing it
-  with direct S3 or Supabase Storage is the real fix.
 - **`/api/bootstrap-db`** is an unauthenticated `GET` that runs DDL when the
   public schema is empty. Once step 1 is done it refuses to run, but it is worth
   deleting.

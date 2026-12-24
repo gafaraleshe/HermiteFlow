@@ -23,39 +23,35 @@ import {
   Terminal,
   CalendarCheck,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
 
-/*
- * Integrations — the "connection tool" for HermiteFlow.
- *
- * The connect panel is styled after the Composio design reference
- * (composio/DESIGN.md): a dark, technical surface with an electric-blue
- * voltage (#0007cd), a terminal-style code panel, and JetBrains Mono. It sits
- * inside the normal (theme-aware) dashboard but deliberately commits to the
- * dark developer aesthetic for the connect flow.
- */
-
-// ── Composio-inspired tokens (see composio/DESIGN.md) ──────────────────────
+// The connect panel is a terminal, so it stays dark in both themes.
 const CX = {
   canvas: "#0f0f0f",
   card: "#181818",
   cardElevated: "#222222",
   hairline: "#2a2a2a",
-  primary: "#0007cd",
-  primaryGlow: "#1a26ff",
+  primary: "#3adcc8",
+  primaryGlow: "#3adcc8",
   ink: "#ffffff",
   body: "#a8a8a8",
   muted: "#888888",
-  cyan: "#00d4ff",
+  cyan: "#3adcc8",
   success: "#33d17a",
 };
 
 const MONO =
   "'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, monospace";
 
-function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) {
+function CopyButton({
+  text,
+  label = "Copy",
+}: {
+  text: string;
+  label?: string;
+}) {
   const [copied, setCopied] = useState(false);
   return (
     <button
@@ -72,7 +68,11 @@ function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) 
         background: "transparent",
       }}
     >
-      {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+      {copied ? (
+        <Check className="h-3.5 w-3.5" />
+      ) : (
+        <Copy className="h-3.5 w-3.5" />
+      )}
       {copied ? "Copied" : label}
     </button>
   );
@@ -101,9 +101,18 @@ function TerminalPanel({
       >
         <div className="flex items-center gap-2">
           <span className="flex gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-full" style={{ background: "#ff5f56" }} />
-            <span className="h-2.5 w-2.5 rounded-full" style={{ background: "#ffbd2e" }} />
-            <span className="h-2.5 w-2.5 rounded-full" style={{ background: "#27c93f" }} />
+            <span
+              className="h-2.5 w-2.5 rounded-full"
+              style={{ background: "#ff5f56" }}
+            />
+            <span
+              className="h-2.5 w-2.5 rounded-full"
+              style={{ background: "#ffbd2e" }}
+            />
+            <span
+              className="h-2.5 w-2.5 rounded-full"
+              style={{ background: "#27c93f" }}
+            />
           </span>
           <span
             className="ml-2 text-[12px]"
@@ -138,7 +147,9 @@ export default function IntegrationsPage() {
   const [newKey, setNewKey] = useState<string | null>(null);
 
   const origin =
-    typeof window !== "undefined" ? window.location.origin : "https://YOURDOMAIN";
+    typeof window !== "undefined"
+      ? window.location.origin
+      : "https://YOURDOMAIN";
 
   const revoke = trpc.apiKeys.revoke.useMutation({
     onSuccess: () => {
@@ -149,9 +160,6 @@ export default function IntegrationsPage() {
   });
 
   const activeKeys = (keys ?? []).filter((k: any) => !k.revokedAt);
-  const hasOwnerKey = activeKeys.some((k: any) =>
-    (k.scopes ?? []).includes("owner")
-  );
 
   return (
     <div className="space-y-8">
@@ -160,8 +168,7 @@ export default function IntegrationsPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Integrations</h1>
           <p className="text-muted-foreground text-sm mt-1">
-            Connect your booking site to HermiteFlow — enquiries become clients
-            and invoices automatically.
+            API keys, and how to connect your booking site
           </p>
         </div>
         <Button asChild size="sm" variant="outline">
@@ -172,74 +179,56 @@ export default function IntegrationsPage() {
         </Button>
       </div>
 
-      {/* ── Composio-style connect hero ── */}
       <div
-        className="relative overflow-hidden rounded-2xl border p-6 sm:p-8"
+        className="overflow-hidden rounded-lg border p-6 sm:p-8"
         style={{ borderColor: CX.hairline, background: CX.canvas }}
       >
-        {/* central blue spotlight glow — Composio's signature */}
-        <div
-          className="pointer-events-none absolute -top-24 left-1/2 h-64 w-64 -translate-x-1/2 rounded-full opacity-40 blur-3xl"
-          style={{ background: CX.primaryGlow }}
-        />
-        <div className="relative">
-          <div className="mb-4 flex items-center gap-2">
-            <span
-              className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold uppercase tracking-widest"
-              style={{ borderColor: CX.hairline, color: CX.cyan }}
-            >
-              <Terminal className="h-3.5 w-3.5" />
-              Connect
-            </span>
-            {hasOwnerKey ? (
-              <span
-                className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold uppercase tracking-widest"
-                style={{ borderColor: CX.hairline, color: CX.success }}
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                Owner access
-              </span>
-            ) : null}
-          </div>
+        <div>
           <h2
             className="text-2xl font-medium tracking-tight sm:text-3xl"
             style={{ color: CX.ink, letterSpacing: "-0.96px" }}
           >
-            One command to connect a booking site
+            Connect your booking site
           </h2>
           <p className="mt-2 max-w-xl text-sm" style={{ color: CX.body }}>
-            Create an API key, then point your site at HermiteFlow. Every booking
-            posts to <code style={{ color: CX.cyan }}>/api/v1/bookings</code> and,
-            with <code style={{ color: CX.cyan }}>auto_send</code>, an invoice is
-            emailed via Resend on the spot.
+            Create a key, check it works, then have your site post each enquiry
+            to <code style={{ color: CX.cyan }}>/api/v1/bookings</code>. Add{" "}
+            <code style={{ color: CX.cyan }}>auto_send</code> to raise the
+            invoice and email it straight away.
           </p>
 
           <div className="mt-6 grid gap-4 lg:grid-cols-2">
             <TerminalPanel
-              title="connect.sh"
-              copyText={`npx @hermite/connect --url ${origin} --key ifk_live_xxx`}
+              title="check your key"
+              copyText={`curl ${origin}/api/v1/me -H "Authorization: Bearer ifk_live_xxx"`}
               lines={[
-                { text: "Verify a key and print your ready-to-paste config:", tone: "comment" },
-                { text: `npx @hermite/connect \\`, tone: "cmd" },
-                { text: `    --url ${origin} \\`, tone: "cmd" },
-                { text: "    --key ifk_live_xxx", tone: "cmd" },
-                { text: "✓ authenticated as your workspace (owner)", tone: "out" },
-                { text: "✓ wrote .env.hermiteflow", tone: "out" },
+                { text: `curl ${origin}/api/v1/me \\`, tone: "cmd" },
+                { text: `  -H "Authorization: Bearer ifk_live_xxx"` },
+                {
+                  text: `→ {"organization":{"name":"Your studio"…}}`,
+                  tone: "out",
+                },
               ]}
             />
             <TerminalPanel
               title="create a booking (curl)"
               copyText={`curl -X POST ${origin}/api/v1/bookings \\\n  -H "Authorization: Bearer ifk_live_xxx" \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"Ada","email":"ada@example.com","service_type":"Wedding","amount":1200,"auto_send":true}'`}
               lines={[
-                { text: `curl -X POST ${origin}/api/v1/bookings \\`, tone: "cmd" },
-                { text: `  -H "Authorization: Bearer ifk_live_xxx" \\`, tone: "cmd" },
-                { text: `  -d '{`, tone: "cmd" },
-                { text: `    "name": "Ada Lovelace",`, tone: "cmd" },
-                { text: `    "email": "ada@example.com",`, tone: "cmd" },
-                { text: `    "service_type": "Wedding",`, tone: "cmd" },
-                { text: `    "amount": 1200,`, tone: "cmd" },
-                { text: `    "auto_send": true }'`, tone: "cmd" },
-                { text: "→ 201 booking created · invoice emailed", tone: "out" },
+                {
+                  text: `curl -X POST ${origin}/api/v1/bookings \\`,
+                  tone: "cmd",
+                },
+                { text: `  -H "Authorization: Bearer ifk_live_xxx" \\` },
+                { text: `  -d '{` },
+                { text: `    "name": "Ada Lovelace",` },
+                { text: `    "email": "ada@example.com",` },
+                { text: `    "service_type": "Wedding",` },
+                { text: `    "amount": 1200,` },
+                { text: `    "auto_send": true }'` },
+                {
+                  text: "→ 201, booking created and invoice emailed",
+                  tone: "out",
+                },
               ]}
             />
           </div>
@@ -281,21 +270,26 @@ export default function IntegrationsPage() {
                       <p className="truncate text-sm font-medium">{k.name}</p>
                       <p className="font-mono text-xs text-muted-foreground">
                         {k.prefix}…{" "}
-                        {(k.scopes ?? []).includes("owner") ? (
-                          <Badge
-                            variant="outline"
-                            className="ml-1 border-primary/30 bg-primary/10 text-primary"
-                          >
-                            owner
-                          </Badge>
-                        ) : null}
+                        <Badge variant="outline" className="ml-1">
+                          {(k.scopes ?? []).length === 0 ||
+                          k.scopes.includes("owner")
+                            ? "full access"
+                            : "bookings only"}
+                        </Badge>
                       </p>
                     </div>
                     <Button
                       variant="ghost"
                       size="sm"
                       className="text-destructive hover:text-destructive"
-                      onClick={() => revoke.mutate({ id: k.id })}
+                      onClick={() => {
+                        if (
+                          confirm(
+                            `Revoke "${k.name}"? Anything using it stops working at once.`
+                          )
+                        )
+                          revoke.mutate({ id: k.id });
+                      }}
                     >
                       <Trash2 className="mr-1.5 h-4 w-4" />
                       Revoke
@@ -308,54 +302,15 @@ export default function IntegrationsPage() {
         </Card>
       </section>
 
-      {/* ── Connectors ── */}
+      {/* ── MCP ── */}
       <section className="space-y-4">
         <div className="flex items-center gap-2">
           <Plug className="h-4 w-4 text-muted-foreground" />
-          <h2 className="text-sm font-semibold tracking-tight">Connectors</h2>
+          <h2 className="text-sm font-semibold tracking-tight">
+            AI assistants
+          </h2>
         </div>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          {/* SHOTBYGAFAR — first-class, owner-connected */}
-          <Card className="border-primary/30">
-            <CardContent className="flex h-full flex-col gap-3 p-5">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-3">
-                  <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                    <CalendarCheck className="h-[18px] w-[18px]" />
-                  </div>
-                  <div>
-                    <p className="text-sm font-medium leading-none">SHOTBYGAFAR</p>
-                    <p className="text-muted-foreground text-xs mt-1">
-                      Booking site
-                    </p>
-                  </div>
-                </div>
-                <Badge
-                  variant="outline"
-                  className={
-                    hasOwnerKey
-                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                      : "border-border bg-muted text-muted-foreground"
-                  }
-                >
-                  {hasOwnerKey ? "Connected" : "Owner"}
-                </Badge>
-              </div>
-              <p className="text-muted-foreground text-sm flex-1">
-                Bookings flow straight into your CRM and become invoices. This is
-                your own site — it ships with full owner access.
-              </p>
-              <Button
-                variant="outline"
-                size="sm"
-                className="w-full"
-                onClick={() => setCreateOpen(true)}
-              >
-                {hasOwnerKey ? "Manage owner key" : "Create owner key"}
-              </Button>
-            </CardContent>
-          </Card>
-
+        <div className="max-w-xl">
           {/* MCP server */}
           <Card>
             <CardContent className="flex h-full flex-col gap-3 p-5">
@@ -375,60 +330,17 @@ export default function IntegrationsPage() {
                 natural language, over the same REST API.
               </p>
               <Button asChild variant="outline" size="sm" className="w-full">
-                <a href="/docs#mcp" target="_blank" rel="noreferrer">
+                <a
+                  href="https://github.com/gafaraleshe/HermiteFlow/tree/main/mcp"
+                  target="_blank"
+                  rel="noreferrer"
+                >
                   Setup guide
                 </a>
               </Button>
             </CardContent>
           </Card>
         </div>
-      </section>
-
-      {/* Webhooks / SSO (roadmap) */}
-      <section className="space-y-4">
-        <div className="flex items-center gap-2">
-          <Webhook className="h-4 w-4 text-muted-foreground" />
-          <h2 className="text-sm font-semibold tracking-tight">Developer tools</h2>
-        </div>
-        <Card>
-          <CardContent className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-start gap-3">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border bg-muted text-muted-foreground">
-                <Webhook className="h-[18px] w-[18px]" />
-              </div>
-              <div>
-                <p className="text-sm font-medium leading-none">Webhooks</p>
-                <p className="text-muted-foreground text-sm mt-1">
-                  Subscribe to <code>invoice.paid</code> and{" "}
-                  <code>booking.created</code> to drive your own automations.
-                </p>
-              </div>
-            </div>
-            <Badge variant="outline" className="border-border bg-muted text-muted-foreground">
-              Roadmap
-            </Badge>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-start gap-3">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border bg-muted text-muted-foreground">
-                <Lock className="h-[18px] w-[18px]" />
-              </div>
-              <div>
-                <p className="text-sm font-medium leading-none">SSO, SAML &amp; SCIM</p>
-                <p className="text-muted-foreground text-sm mt-1">
-                  Single sign-on and automated provisioning for your whole team.
-                </p>
-              </div>
-            </div>
-            <Button asChild size="sm" variant="outline">
-              <a href="/contact" target="_blank" rel="noreferrer">
-                Talk to sales
-              </a>
-            </Button>
-          </CardContent>
-        </Card>
       </section>
 
       <CreateKeyDialog
@@ -457,7 +369,9 @@ function CreateKeyDialog({
 }) {
   const utils = trpc.useUtils();
   const [name, setName] = useState("");
-  const [owner, setOwner] = useState(true);
+  const [access, setAccess] = useState<"bookings:write" | "owner">(
+    "bookings:write"
+  );
 
   const create = trpc.apiKeys.create.useMutation({
     onSuccess: res => {
@@ -467,10 +381,7 @@ function CreateKeyDialog({
     onError: err => toast.error(err.message),
   });
 
-  const scopes = useMemo(
-    () => (owner ? (["owner"] as ("owner")[]) : undefined),
-    [owner]
-  );
+  const scopes = [access];
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -478,8 +389,7 @@ function CreateKeyDialog({
         <DialogHeader>
           <DialogTitle>Create API key</DialogTitle>
           <DialogDescription>
-            The full key is shown once. Store it somewhere safe — we only keep a
-            hash.
+            The full key is shown once. Store it somewhere safe.
           </DialogDescription>
         </DialogHeader>
 
@@ -500,21 +410,38 @@ function CreateKeyDialog({
             <div>
               <label className="mb-1 block text-sm font-medium">Name</label>
               <Input
-                placeholder="e.g. SHOTBYGAFAR booking site"
+                placeholder="e.g. My booking site"
                 value={name}
                 onChange={e => setName(e.target.value)}
               />
             </div>
-            <label className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={owner}
-                onChange={e => setOwner(e.target.checked)}
-                className="h-4 w-4 rounded border-border"
-              />
-              Grant <strong>owner</strong> (special) access — full capabilities
-              for your own sites
-            </label>
+            <fieldset className="space-y-2">
+              <legend className="mb-1 text-sm font-medium">Access</legend>
+              {(
+                [
+                  [
+                    "bookings:write",
+                    "Bookings only",
+                    "For a public booking site",
+                  ],
+                  ["owner", "Full access", "Clients, invoices and bookings"],
+                ] as const
+              ).map(([value, label, hint]) => (
+                <label key={value} className="flex items-start gap-2 text-sm">
+                  <input
+                    type="radio"
+                    name="access"
+                    className="mt-1 accent-primary"
+                    checked={access === value}
+                    onChange={() => setAccess(value)}
+                  />
+                  <span>
+                    {label}
+                    <span className="block text-muted-foreground">{hint}</span>
+                  </span>
+                </label>
+              ))}
+            </fieldset>
           </div>
         )}
 

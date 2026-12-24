@@ -45,16 +45,16 @@ export default function Home() {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Dashboard</h1>
           <p className="text-muted-foreground text-sm mt-1">
-            Overview of your invoicing activity
+            What you've been paid, and what you're owed
           </p>
         </div>
         <Button onClick={() => setLocation("/invoices/new")} size="sm">
           <Plus className="h-4 w-4 mr-1.5" />
-          New Invoice
+          New invoice
         </Button>
       </div>
 

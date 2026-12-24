@@ -10,6 +10,8 @@ import {
   invoiceListQuerySchema,
   sendInvoiceEmailSchema,
   createOrganizationSchema,
+  updateOrganizationSchema,
+  checkoutSchema,
   createApiKeySchema,
   apiKeyIdSchema,
   createBookingSchema,
@@ -22,14 +24,118 @@ import { systemRouter } from "./_core/systemRouter";
 import {
   publicProcedure,
   protectedProcedure,
+  writeProcedure,
   adminProcedure,
   router,
 } from "./_core/trpc";
 import { TRPCError } from "@trpc/server";
+import { limitsFor } from "@shared/plans";
+import { billingEnabled, createCheckout, createPortal } from "./billing";
+import { sendInvoiceEmail } from "./emailService";
+import { MailNotConfiguredError } from "./mailer";
+import { invoiceFilename, renderInvoicePdf } from "./pdfGenerator";
+import { createThrottle } from "./throttle";
 import * as db from "./db";
 
 /** Convert a UTC millisecond timestamp to a Postgres `YYYY-MM-DD` date. */
 const toDate = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+
+/**
+ * Free-plan limits. They only apply while Pro can actually be bought, so nobody
+ * is ever stopped without a way to carry on.
+ */
+async function assertWithinPlan(
+  orgId: string,
+  adding: "clients" | "invoicesPerMonth"
+) {
+  if (!billingEnabled()) return;
+  const org = await db.getOrganization(orgId);
+  const limit = limitsFor(org.plan)[adding];
+  if (limit === null) return;
+  const usage = await db.getUsage(orgId);
+  const used = adding === "clients" ? usage.clients : usage.invoicesThisMonth;
+  if (used < limit) return;
+  throw new TRPCError({
+    code: "FORBIDDEN",
+    message: `The free plan includes ${limit} ${adding === "clients" ? "clients" : "invoices a month"}. Upgrade to Pro in Settings → Billing for unlimited.`,
+  });
+}
+
+// Anyone can open an account, so bound how much mail one workspace can send.
+const mailThrottle = createThrottle({ max: 30, windowMs: 60 * 60_000 });
+
+async function loadForPdf(invoiceId: string, orgId: string) {
+  const invoice = await db.getInvoiceById(invoiceId, orgId);
+  if (!invoice)
+    throw new TRPCError({ code: "NOT_FOUND", message: "Invoice not found" });
+  const org = await db.getOrganization(orgId);
+  const pdf = {
+    filename: invoiceFilename(invoice.number),
+    content: await renderInvoicePdf(invoice, org),
+  };
+  return { invoice, org, pdf };
+}
+
+/** Email an invoice with its PDF attached, and mark a draft as sent. */
+async function emailInvoice(
+  invoiceId: string,
+  orgId: string,
+  opts: { to?: string; message?: string; reminder?: boolean } = {}
+): Promise<{ sentTo: string }> {
+  const { invoice, org, pdf } = await loadForPdf(invoiceId, orgId);
+  const to = opts.to || invoice.clientEmail;
+  if (!to)
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "No recipient email address",
+    });
+  if (
+    opts.reminder &&
+    invoice.status !== "sent" &&
+    invoice.status !== "overdue"
+  )
+    throw new TRPCError({
+      code: "PRECONDITION_FAILED",
+      message:
+        "Reminders are for invoices that have been sent and not yet paid.",
+    });
+  if (mailThrottle(orgId))
+    throw new TRPCError({
+      code: "TOO_MANY_REQUESTS",
+      message:
+        "You've sent a lot of email in the last hour. Please try again later.",
+    });
+
+  try {
+    await sendInvoiceEmail({
+      to,
+      invoiceNumber: invoice.number,
+      clientName: invoice.clientName || "Client",
+      total: invoice.total,
+      currency: invoice.currency,
+      dueDate: invoice.dueDate,
+      paid: invoice.status === "paid",
+      sellerName: org.name,
+      replyTo: org.billingEmail,
+      paymentDetails: org.paymentDetails,
+      message: opts.message,
+      reminder: opts.reminder,
+      pdf,
+    });
+  } catch (err) {
+    console.error("[invoice] email failed:", err);
+    throw new TRPCError({
+      code: "INTERNAL_SERVER_ERROR",
+      message:
+        err instanceof MailNotConfiguredError
+          ? "The invoice wasn't sent: email isn't set up on this server yet. You can download the PDF and send it yourself."
+          : "The invoice wasn't sent: the email service refused it. Please check the address and try again.",
+    });
+  }
+  if (invoice.status === "draft")
+    await db.updateInvoiceStatus(invoiceId, orgId, "sent");
+  return { sentTo: to };
+}
 
 // ─── Client Router ──────────────────────────────────────────────────────────
 
@@ -57,13 +163,14 @@ const clientRouter = router({
       return client;
     }),
 
-  create: protectedProcedure
+  create: writeProcedure
     .input(createClientSchema)
     .mutation(async ({ ctx, input }) => {
+      await assertWithinPlan(ctx.active.organizationId, "clients");
       return db.createClient(ctx.active.organizationId, input);
     }),
 
-  update: protectedProcedure
+  update: writeProcedure
     .input(clientIdSchema.merge(updateClientSchema))
     .mutation(async ({ ctx, input }) => {
       const { id, ...data } = input;
@@ -74,7 +181,7 @@ const clientRouter = router({
       return db.updateClient(id, org, data);
     }),
 
-  delete: protectedProcedure
+  delete: writeProcedure
     .input(clientIdSchema)
     .mutation(async ({ ctx, input }) => {
       const org = ctx.active.organizationId;
@@ -101,7 +208,7 @@ const invoiceRouter = router({
       const org = ctx.active.organizationId;
       const [items, total] = await Promise.all([
         db.getInvoices(org, input),
-        db.getInvoiceCount(org, input.status, input.clientId),
+        db.getInvoiceCount(org, input.status, input.clientId, input.search),
       ]);
       return { items, total, limit: input.limit, offset: input.offset };
     }),
@@ -121,7 +228,7 @@ const invoiceRouter = router({
       return invoice;
     }),
 
-  create: protectedProcedure
+  create: writeProcedure
     .input(createInvoiceSchema)
     .mutation(async ({ ctx, input }) => {
       const org = ctx.active.organizationId;
@@ -129,21 +236,25 @@ const invoiceRouter = router({
       if (!client)
         throw new TRPCError({ code: "NOT_FOUND", message: "Client not found" });
 
+      await assertWithinPlan(org, "invoicesPerMonth");
+
       const { lineItems: items, ...inv } = input;
+      const vatRate =
+        inv.vatRate ?? Number((await db.getOrganization(org)).defaultVatRate);
       return db.createInvoice(
         org,
         {
           clientId: inv.clientId,
           issueDate: toDate(inv.issueDate),
           dueDate: toDate(inv.dueDate),
-          vatRate: inv.vatRate,
+          vatRate,
           notes: inv.notes ?? null,
         },
         items
       );
     }),
 
-  update: protectedProcedure
+  update: writeProcedure
     .input(invoiceIdSchema.merge(updateInvoiceSchema))
     .mutation(async ({ ctx, input }) => {
       const org = ctx.active.organizationId;
@@ -184,7 +295,7 @@ const invoiceRouter = router({
       );
     }),
 
-  updateStatus: protectedProcedure
+  updateStatus: writeProcedure
     .input(invoiceStatusSchema)
     .mutation(async ({ ctx, input }) => {
       const org = ctx.active.organizationId;
@@ -197,7 +308,7 @@ const invoiceRouter = router({
       return db.updateInvoiceStatus(input.id, org, input.status);
     }),
 
-  delete: protectedProcedure
+  delete: writeProcedure
     .input(invoiceIdSchema)
     .mutation(async ({ ctx, input }) => {
       const org = ctx.active.organizationId;
@@ -216,78 +327,26 @@ const invoiceRouter = router({
       return db.deleteInvoice(input.id, org);
     }),
 
+  /** The rendered PDF, base64-encoded. */
   generatePdf: protectedProcedure
     .input(invoiceIdSchema)
     .mutation(async ({ ctx, input }) => {
-      const org = ctx.active.organizationId;
-      const invoice = await db.getInvoiceById(input.id, org);
-      if (!invoice)
-        throw new TRPCError({
-          code: "NOT_FOUND",
-          message: "Invoice not found",
-        });
-      try {
-        const { generateInvoicePdf } = await import("./pdfGenerator");
-        const { pdfPath } = await generateInvoicePdf(invoice);
-        await db.updateInvoicePdf(input.id, org, pdfPath);
-        return { pdfPath };
-      } catch (err) {
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message: `PDF generation failed: ${err instanceof Error ? err.message : "unknown"}`,
-        });
-      }
+      const { pdf } = await loadForPdf(input.id, ctx.active.organizationId);
+      return {
+        filename: pdf.filename,
+        base64: pdf.content.toString("base64"),
+      };
     }),
 
-  sendEmail: protectedProcedure
+  sendEmail: writeProcedure
     .input(sendInvoiceEmailSchema)
     .mutation(async ({ ctx, input }) => {
-      const org = ctx.active.organizationId;
-      const invoice = await db.getInvoiceById(input.id, org);
-      if (!invoice)
-        throw new TRPCError({
-          code: "NOT_FOUND",
-          message: "Invoice not found",
-        });
-
-      const recipientEmail = input.to || invoice.clientEmail;
-      if (!recipientEmail) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "No recipient email address",
-        });
-      }
-
-      try {
-        let pdfPath = invoice.pdfPath;
-        if (!pdfPath) {
-          const { generateInvoicePdf } = await import("./pdfGenerator");
-          const result = await generateInvoicePdf(invoice);
-          pdfPath = result.pdfPath;
-          await db.updateInvoicePdf(input.id, org, result.pdfPath);
-        }
-
-        const { sendInvoiceEmail } = await import("./emailService");
-        await sendInvoiceEmail({
-          to: recipientEmail,
-          invoiceNumber: invoice.number,
-          clientName: invoice.clientName || "Client",
-          total: invoice.total,
-          dueDate: invoice.dueDate,
-          pdfUrl: pdfPath ?? "",
-          message: input.message,
-        });
-
-        if (invoice.status === "draft") {
-          await db.updateInvoiceStatus(input.id, org, "sent");
-        }
-        return { success: true, sentTo: recipientEmail };
-      } catch (err) {
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message: `Email sending failed: ${err instanceof Error ? err.message : "unknown"}`,
-        });
-      }
+      const { sentTo } = await emailInvoice(
+        input.id,
+        ctx.active.organizationId,
+        input
+      );
+      return { success: true, sentTo };
     }),
 });
 
@@ -302,7 +361,7 @@ const dashboardRouter = router({
   }),
   // Scoped to the caller's organization. The cross-tenant sweep lives on the
   // CRON_SECRET-gated job endpoint, not here.
-  flagOverdue: protectedProcedure.mutation(async ({ ctx }) => {
+  flagOverdue: writeProcedure.mutation(async ({ ctx }) => {
     const count = await db.flagOverdueInvoicesForOrg(ctx.active.organizationId);
     return { flagged: count };
   }),
@@ -319,6 +378,89 @@ const orgRouter = router({
     .mutation(async ({ ctx, input }) => {
       return db.createOrganization(input.name, ctx.user.id);
     }),
+  settings: protectedProcedure.query(async ({ ctx }) => {
+    const org = await db.getOrganization(ctx.active.organizationId);
+    return {
+      name: org.name,
+      billingEmail: org.billingEmail,
+      address: org.address,
+      vatNumber: org.vatNumber,
+      paymentDetails: org.paymentDetails,
+      defaultVatRate: Number(org.defaultVatRate),
+    };
+  }),
+  updateSettings: adminProcedure
+    .input(updateOrganizationSchema)
+    .mutation(async ({ ctx, input }) => {
+      await db.updateOrganization(ctx.active.organizationId, input);
+      return { success: true } as const;
+    }),
+});
+
+// ─── Billing Router ───────────────────────────────────────────────────────────
+
+const billingRouter = router({
+  /** Public: the pricing page asks whether Pro can be bought yet. */
+  available: publicProcedure.query(() => ({ enabled: billingEnabled() })),
+
+  status: protectedProcedure.query(async ({ ctx }) => {
+    const orgId = ctx.active.organizationId;
+    const [org, subscription, usage] = await Promise.all([
+      db.getOrganization(orgId),
+      db.getSubscription(orgId),
+      db.getUsage(orgId),
+    ]);
+    return {
+      enabled: billingEnabled(),
+      plan: org.plan === "starter" ? ("starter" as const) : ("pro" as const),
+      limits: billingEnabled()
+        ? limitsFor(org.plan)
+        : { clients: null, invoicesPerMonth: null },
+      usage,
+      subscription: subscription && {
+        status: subscription.status,
+        currentPeriodEnd: subscription.currentPeriodEnd,
+        cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
+      },
+    };
+  }),
+
+  checkout: adminProcedure
+    .input(checkoutSchema)
+    .mutation(async ({ ctx, input }) => {
+      const organizationId = ctx.active.organizationId;
+      if (!billingEnabled())
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: "Pro isn't on sale yet.",
+        });
+      const current = await db.getSubscription(organizationId);
+      if (current && db.isEntitled(current.status))
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message:
+            "You're already on Pro. Use Manage subscription to change it.",
+        });
+      return {
+        url: await createCheckout({
+          organizationId,
+          email: ctx.user.email,
+          interval: input.interval,
+        }),
+      };
+    }),
+
+  portal: adminProcedure.mutation(async ({ ctx }) => {
+    if (
+      !billingEnabled() ||
+      !(await db.getSubscription(ctx.active.organizationId))
+    )
+      throw new TRPCError({
+        code: "PRECONDITION_FAILED",
+        message: "There's no subscription to manage.",
+      });
+    return { url: await createPortal(ctx.active.organizationId) };
+  }),
 });
 
 // ─── API Keys Router ──────────────────────────────────────────────────────────
@@ -343,7 +485,10 @@ const apiKeysRouter = router({
     .mutation(async ({ ctx, input }) => {
       const row = await db.revokeApiKey(ctx.active.organizationId, input.id);
       if (!row)
-        throw new TRPCError({ code: "NOT_FOUND", message: "API key not found" });
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "API key not found",
+        });
       return { success: true } as const;
     }),
 });
@@ -352,40 +497,6 @@ const apiKeysRouter = router({
 // Bookings are enquiries captured from a booking site (e.g. SHOTBYGAFAR) or
 // entered by hand. They can be auto-converted into invoices and emailed.
 
-/** Generate + email an invoice (mirrors invoice.sendEmail, reusable here). */
-async function emailInvoice(
-  invoiceId: string,
-  orgId: string,
-  message?: string
-): Promise<{ sentTo: string | null }> {
-  const invoice = await db.getInvoiceById(invoiceId, orgId);
-  if (!invoice) throw new Error("Invoice not found");
-  const recipient = invoice.clientEmail;
-  if (!recipient) return { sentTo: null };
-
-  let pdfPath = invoice.pdfPath;
-  if (!pdfPath) {
-    const { generateInvoicePdf } = await import("./pdfGenerator");
-    const result = await generateInvoicePdf(invoice);
-    pdfPath = result.pdfPath;
-    await db.updateInvoicePdf(invoiceId, orgId, result.pdfPath);
-  }
-  const { sendInvoiceEmail } = await import("./emailService");
-  await sendInvoiceEmail({
-    to: recipient,
-    invoiceNumber: invoice.number,
-    clientName: invoice.clientName || "Client",
-    total: invoice.total,
-    dueDate: invoice.dueDate,
-    pdfUrl: pdfPath ?? "",
-    message,
-  });
-  if (invoice.status === "draft") {
-    await db.updateInvoiceStatus(invoiceId, orgId, "sent");
-  }
-  return { sentTo: recipient };
-}
-
 const bookingRouter = router({
   list: protectedProcedure
     .input(bookingListQuerySchema)
@@ -393,7 +504,7 @@ const bookingRouter = router({
       const org = ctx.active.organizationId;
       const [items, total] = await Promise.all([
         db.getBookings(org, input),
-        db.getBookingCount(org, input.status),
+        db.getBookingCount(org, input.status, input.search),
       ]);
       return { items, total, limit: input.limit, offset: input.offset };
     }),
@@ -410,11 +521,14 @@ const bookingRouter = router({
         ctx.active.organizationId
       );
       if (!booking)
-        throw new TRPCError({ code: "NOT_FOUND", message: "Booking not found" });
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "Booking not found",
+        });
       return booking;
     }),
 
-  create: protectedProcedure
+  create: writeProcedure
     .input(createBookingSchema)
     .mutation(async ({ ctx, input }) => {
       const org = ctx.active.organizationId;
@@ -423,16 +537,27 @@ const bookingRouter = router({
 
       let invoice = null;
       let emailed = false;
+      let invoiceError: string | null = null;
       // Auto-raise an invoice when asked and a quoted amount is present.
       if ((autoInvoice || autoSend) && data.amount && data.amount > 0) {
-        invoice = await db.convertBookingToInvoice(booking.id, org, {
-          amount: data.amount,
-        });
+        try {
+          await assertWithinPlan(org, "invoicesPerMonth");
+          invoice = await db.convertBookingToInvoice(booking.id, org, {
+            amount: data.amount,
+          });
+        } catch (err) {
+          // The enquiry is saved either way: never lose a customer's booking.
+          console.error("[booking] auto-invoice failed:", err);
+          invoiceError =
+            err instanceof TRPCError
+              ? err.message
+              : "The invoice could not be created.";
+        }
         if (autoSend && invoice) {
           try {
-            const { sentTo } = await emailInvoice(invoice.id, org);
-            emailed = !!sentTo;
-            if (emailed) await db.updateBookingStatus(booking.id, org, "quoted");
+            await emailInvoice(invoice.id, org);
+            emailed = true;
+            await db.updateBookingStatus(booking.id, org, "quoted");
           } catch (err) {
             // Delivery is best-effort — the booking + invoice still persist.
             console.error("[booking] auto-send failed:", err);
@@ -441,7 +566,7 @@ const bookingRouter = router({
       }
 
       const fresh = await db.getBookingById(booking.id, org);
-      return { booking: fresh ?? booking, invoice, emailed };
+      return { booking: fresh ?? booking, invoice, emailed, invoiceError };
     }),
 
   updateStatus: adminProcedure
@@ -450,7 +575,10 @@ const bookingRouter = router({
       const org = ctx.active.organizationId;
       const existing = await db.getBookingById(input.id, org);
       if (!existing)
-        throw new TRPCError({ code: "NOT_FOUND", message: "Booking not found" });
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "Booking not found",
+        });
       return db.updateBookingStatus(input.id, org, input.status);
     }),
 
@@ -458,22 +586,40 @@ const bookingRouter = router({
     .input(convertBookingSchema)
     .mutation(async ({ ctx, input }) => {
       const org = ctx.active.organizationId;
-      try {
-        const invoice = await db.convertBookingToInvoice(input.id, org, {
-          amount: input.amount,
+      await assertWithinPlan(org, "invoicesPerMonth");
+      const booking = await db.getBookingById(input.id, org);
+      if (!booking)
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "Booking not found",
         });
-        let emailed = false;
-        if (input.send && invoice) {
-          const { sentTo } = await emailInvoice(invoice.id, org);
-          emailed = !!sentTo;
-        }
-        return { invoice, emailed };
-      } catch (err) {
+      if (booking.invoiceId)
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: "This booking already has an invoice.",
+        });
+      if (!(input.amount ?? Number(booking.amount ?? 0)))
         throw new TRPCError({
           code: "BAD_REQUEST",
-          message: err instanceof Error ? err.message : "Could not convert booking",
+          message: "Add an amount to turn this booking into an invoice.",
         });
+      const invoice = await db.convertBookingToInvoice(input.id, org, {
+        amount: input.amount,
+      });
+      // The invoice exists now, so a failed email is reported, not thrown:
+      // throwing would invite a retry that raises a second invoice.
+      let emailed = false;
+      let emailError: string | null = null;
+      if (input.send && invoice) {
+        try {
+          await emailInvoice(invoice.id, org);
+          emailed = true;
+        } catch (err) {
+          emailError =
+            err instanceof TRPCError ? err.message : "The email wasn't sent.";
+        }
       }
+      return { invoice, emailed, emailError };
     }),
 
   delete: adminProcedure
@@ -482,7 +628,10 @@ const bookingRouter = router({
       const org = ctx.active.organizationId;
       const existing = await db.getBookingById(input.id, org);
       if (!existing)
-        throw new TRPCError({ code: "NOT_FOUND", message: "Booking not found" });
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "Booking not found",
+        });
       return db.deleteBooking(input.id, org);
     }),
 });
@@ -498,7 +647,7 @@ export const appRouter = router({
       if (ctx.user && !ctx.active && ctx.authError) {
         throw new TRPCError({
           code: "INTERNAL_SERVER_ERROR",
-          message: `Couldn't load your workspace: ${ctx.authError}`,
+          message: `We couldn't load your workspace (${ctx.authError}). Please try again in a few minutes.`,
         });
       }
       if (!ctx.user || !ctx.active) return null;
@@ -518,6 +667,7 @@ export const appRouter = router({
     }),
   }),
   organization: orgRouter,
+  billing: billingRouter,
   clients: clientRouter,
   invoice: invoiceRouter,
   booking: bookingRouter,

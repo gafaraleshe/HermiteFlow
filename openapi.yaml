@@ -339,6 +339,9 @@ paths:
                   format: email
                 message:
                   type: string
+                reminder:
+                  type: boolean
+                  description: Word the email as a payment reminder
       responses:
         "200":
           description: OK
@@ -365,10 +368,28 @@ paths:
         schema:
           type: string
           format: uuid
+    get:
+      tags:
+        - Invoices
+      summary: Download the invoice PDF
+      responses:
+        "200":
+          description: OK
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        "404":
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     post:
       tags:
         - Invoices
-      summary: Generate the invoice PDF
+      summary: Get the filename and download path of the invoice PDF
       responses:
         "200":
           description: OK
@@ -377,6 +398,8 @@ paths:
               schema:
                 type: object
                 properties:
+                  filename:
+                    type: string
                   pdfPath:
                     type: string
         "404":
@@ -545,7 +568,7 @@ components:
           format: date
         tax_rate:
           type: number
-          default: 20
+          description: VAT %. Defaults to the workspace's usual rate
         notes:
           type: string
           nullable: true

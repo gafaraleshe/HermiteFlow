@@ -8,7 +8,7 @@
  * Money is stored as Postgres numeric (strings); we convert to Number only for
  * arithmetic to avoid float drift.
  */
-import { and, asc, desc, eq, ilike, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, isNull, or, sql } from "drizzle-orm";
 import { createHash, randomBytes } from "node:crypto";
 import { db } from "./db/client";
 import {
@@ -19,6 +19,7 @@ import {
   lineItems,
   memberships,
   organizations,
+  subscriptions,
   users,
   type InsertClient,
   type InsertInvoice,
@@ -30,6 +31,15 @@ export function calculateVat(subtotal: number, vatRate: number = 20) {
   const vatAmount = Number(((subtotal * vatRate) / 100).toFixed(2));
   const total = Number((subtotal + vatAmount).toFixed(2));
   return { subtotal, vatRate, vatAmount, total };
+}
+
+/** A short, safe reason for a database failure: never SQL, hosts or secrets. */
+export function describeDbError(e: unknown): string {
+  const cause = (e as { cause?: unknown })?.cause ?? e;
+  const code = (cause as { code?: unknown })?.code;
+  return typeof code === "string" && /^[A-Z0-9_]{3,40}$/.test(code)
+    ? `database error ${code}`
+    : "database error";
 }
 
 function slugify(name: string): string {
@@ -141,6 +151,153 @@ export async function resolveActiveContext(
     organizationName: chosen.name,
     role: chosen.role,
   };
+}
+
+export async function getOrganization(orgId: string) {
+  const [org] = await db
+    .select()
+    .from(organizations)
+    .where(eq(organizations.id, orgId))
+    .limit(1);
+  if (!org) throw new Error("Organization not found");
+  return org;
+}
+
+export async function updateOrganization(
+  orgId: string,
+  data: {
+    name?: string;
+    billingEmail?: string | null;
+    address?: string | null;
+    vatNumber?: string | null;
+    paymentDetails?: string | null;
+    defaultVatRate?: number;
+  }
+) {
+  const { defaultVatRate, ...rest } = data;
+  const [org] = await db
+    .update(organizations)
+    .set({
+      ...rest,
+      ...(defaultVatRate !== undefined
+        ? { defaultVatRate: String(defaultVatRate) }
+        : {}),
+      updatedAt: new Date(),
+    })
+    .where(eq(organizations.id, orgId))
+    .returning();
+  return org;
+}
+
+/* ── plan & subscription ────────────────────────────────────────────────── */
+
+/** What the organization has used against its plan's limits. */
+export async function getUsage(orgId: string) {
+  const now = new Date();
+  const monthStart = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth())
+  );
+  const [clientCount, [row]] = await Promise.all([
+    getClientCount(orgId),
+    db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(invoices)
+      .where(
+        and(
+          eq(invoices.organizationId, orgId),
+          gte(invoices.createdAt, monthStart)
+        )
+      ),
+  ]);
+  return { clients: clientCount, invoicesThisMonth: row?.count ?? 0 };
+}
+
+export async function getSubscription(orgId: string) {
+  const [row] = await db
+    .select()
+    .from(subscriptions)
+    .where(eq(subscriptions.organizationId, orgId))
+    .limit(1);
+  return row ?? null;
+}
+
+export type SubscriptionUpdate = {
+  organizationId: string;
+  polarSubscriptionId: string;
+  polarCustomerId: string | null;
+  status: "active" | "trialing" | "past_due" | "canceled" | "incomplete";
+  currentPeriodEnd: Date | null;
+  cancelAtPeriodEnd: boolean;
+  changedAt: Date;
+};
+
+/** `past_due` keeps access while Polar retries the card. */
+export const isEntitled = (status: string) =>
+  status === "active" || status === "trialing" || status === "past_due";
+
+/**
+ * Should `next` replace the stored subscription? Webhooks can be repeated or
+ * arrive out of order, and an organization can cancel and subscribe again.
+ */
+export function shouldApplySubscription(
+  current: {
+    polarSubscriptionId: string | null;
+    status: string;
+    updatedAt: Date;
+  } | null,
+  next: SubscriptionUpdate
+): boolean {
+  if (!current) return true;
+  if (current.polarSubscriptionId === next.polarSubscriptionId)
+    return next.changedAt >= current.updatedAt;
+  // A different subscription ending must not switch off the one in use.
+  if (!isEntitled(next.status)) return !isEntitled(current.status);
+  return !isEntitled(current.status) || next.changedAt >= current.updatedAt;
+}
+
+/** Record a subscription's state and set the organization's plan to match. */
+export async function applySubscription(next: SubscriptionUpdate) {
+  await db.transaction(async tx => {
+    // Lock the organization so two deliveries can't interleave.
+    const [org] = await tx
+      .select({ id: organizations.id })
+      .from(organizations)
+      .where(eq(organizations.id, next.organizationId))
+      .for("update");
+    if (!org) {
+      console.error(
+        `[billing] subscription ${next.polarSubscriptionId} names an unknown organization`
+      );
+      return;
+    }
+    const [current] = await tx
+      .select()
+      .from(subscriptions)
+      .where(eq(subscriptions.organizationId, org.id))
+      .limit(1);
+    if (!shouldApplySubscription(current ?? null, next)) return;
+
+    const values = {
+      polarSubscriptionId: next.polarSubscriptionId,
+      polarCustomerId: next.polarCustomerId,
+      plan: "pro" as const,
+      status: next.status,
+      currentPeriodEnd: next.currentPeriodEnd,
+      cancelAtPeriodEnd: next.cancelAtPeriodEnd,
+      updatedAt: next.changedAt,
+    };
+    await tx
+      .insert(subscriptions)
+      .values({ organizationId: org.id, ...values })
+      .onConflictDoUpdate({
+        target: subscriptions.organizationId,
+        set: values,
+      });
+    await tx
+      .update(organizations)
+      .set({ plan: isEntitled(next.status) ? "pro" : "starter" })
+      .where(eq(organizations.id, org.id));
+  });
 }
 
 /* ── clients ────────────────────────────────────────────────────────────── */
@@ -268,6 +425,13 @@ function priceLineItems(items: LineItemInput[]) {
   return { subtotal: Number(subtotal.toFixed(2)), processed };
 }
 
+const matchesInvoice = (search: string) =>
+  or(
+    ilike(invoices.number, `%${search}%`),
+    ilike(clients.name, `%${search}%`),
+    ilike(clients.company, `%${search}%`)
+  )!;
+
 export async function getInvoices(
   orgId: string,
   opts?: {
@@ -283,7 +447,7 @@ export async function getInvoices(
     conditions.push(eq(invoices.status, opts.status as never));
   }
   if (opts?.clientId) conditions.push(eq(invoices.clientId, opts.clientId));
-  if (opts?.search) conditions.push(ilike(invoices.number, `%${opts.search}%`));
+  if (opts?.search) conditions.push(matchesInvoice(opts.search));
 
   const rows = await db
     .select({
@@ -310,16 +474,19 @@ export async function getInvoices(
 export async function getInvoiceCount(
   orgId: string,
   status?: string,
-  clientId?: string
+  clientId?: string,
+  search?: string
 ) {
   const conditions = [eq(invoices.organizationId, orgId)];
   if (status && status !== "all") {
     conditions.push(eq(invoices.status, status as never));
   }
   if (clientId) conditions.push(eq(invoices.clientId, clientId));
+  if (search) conditions.push(matchesInvoice(search));
   const [row] = await db
     .select({ count: sql<number>`count(*)::int` })
     .from(invoices)
+    .leftJoin(clients, eq(invoices.clientId, clients.id))
     .where(and(...conditions));
   return row?.count ?? 0;
 }
@@ -425,11 +592,23 @@ export async function updateInvoice(
   if (data.dueDate) patch.dueDate = data.dueDate;
   if (data.notes !== undefined) patch.notes = data.notes;
 
-  if (items !== undefined) {
-    const { subtotal, processed } = priceLineItems(items);
+  // Totals depend on both the items and the rate, so changing either one has to
+  // reprice with the other's stored value.
+  if (items !== undefined || data.vatRate !== undefined) {
+    const existing = await getInvoiceById(id, orgId);
+    if (!existing) return undefined;
+    const { subtotal, processed } = priceLineItems(
+      items ??
+        existing.lineItems.map(li => ({
+          description: li.description,
+          quantity: Number(li.quantity),
+          unitPrice: Number(li.unitPrice),
+          sortOrder: li.sortOrder,
+        }))
+    );
     const { vatRate, vatAmount, total } = calculateVat(
       subtotal,
-      data.vatRate ?? 20
+      data.vatRate ?? Number(existing.taxRate)
     );
     await db.transaction(async tx => {
       await tx.delete(lineItems).where(eq(lineItems.invoiceId, id));
@@ -480,17 +659,6 @@ export async function deleteInvoice(id: string, orgId: string) {
   return { success: true };
 }
 
-export async function updateInvoicePdf(
-  id: string,
-  orgId: string,
-  pdfPath: string
-) {
-  await db
-    .update(invoices)
-    .set({ pdfPath })
-    .where(and(eq(invoices.id, id), eq(invoices.organizationId, orgId)));
-}
-
 /* ── dashboard & jobs ───────────────────────────────────────────────────── */
 
 export async function getDashboardStats(orgId: string) {
@@ -539,6 +707,16 @@ type BookingInput = {
 
 const isoDay = (d: Date = new Date()) => d.toISOString().slice(0, 10);
 
+const matchesBooking = (search: string) => {
+  const q = `%${search}%`;
+  return or(
+    ilike(bookings.name, q),
+    ilike(bookings.email, q),
+    ilike(bookings.serviceType, q),
+    ilike(bookings.packageName, q)
+  )!;
+};
+
 export async function getBookings(
   orgId: string,
   opts?: { status?: string; search?: string; limit?: number; offset?: number }
@@ -547,17 +725,7 @@ export async function getBookings(
   if (opts?.status && opts.status !== "all") {
     conditions.push(eq(bookings.status, opts.status as never));
   }
-  if (opts?.search) {
-    const q = `%${opts.search}%`;
-    conditions.push(
-      or(
-        ilike(bookings.name, q),
-        ilike(bookings.email, q),
-        ilike(bookings.serviceType, q),
-        ilike(bookings.packageName, q)
-      )!
-    );
-  }
+  if (opts?.search) conditions.push(matchesBooking(opts.search));
   return db
     .select()
     .from(bookings)
@@ -567,11 +735,16 @@ export async function getBookings(
     .offset(opts?.offset ?? 0);
 }
 
-export async function getBookingCount(orgId: string, status?: string) {
+export async function getBookingCount(
+  orgId: string,
+  status?: string,
+  search?: string
+) {
   const conditions = [eq(bookings.organizationId, orgId)];
   if (status && status !== "all") {
     conditions.push(eq(bookings.status, status as never));
   }
+  if (search) conditions.push(matchesBooking(search));
   const [row] = await db
     .select({ count: sql<number>`count(*)::int` })
     .from(bookings)
@@ -677,9 +850,7 @@ export async function convertBookingToInvoice(
   });
 
   const description =
-    booking.packageName ||
-    booking.serviceType ||
-    "Photography services";
+    booking.packageName || booking.serviceType || "Photography services";
 
   const invoice = await createInvoice(
     orgId,
@@ -689,7 +860,8 @@ export async function convertBookingToInvoice(
       dueDate: isoDay(
         new Date(Date.now() + (client.paymentTerms ?? 30) * 86_400_000)
       ),
-      vatRate: opts?.vatRate ?? 20,
+      vatRate:
+        opts?.vatRate ?? Number((await getOrganization(orgId)).defaultVatRate),
       currency: booking.currency,
       notes: bookingNotes(booking),
     },
@@ -833,7 +1005,9 @@ export async function resolveApiKeyContext(
   const [key] = await db
     .select()
     .from(apiKeys)
-    .where(and(eq(apiKeys.hashedKey, hashApiKey(raw)), isNull(apiKeys.revokedAt)))
+    .where(
+      and(eq(apiKeys.hashedKey, hashApiKey(raw)), isNull(apiKeys.revokedAt))
+    )
     .limit(1);
   if (!key) return null;
 

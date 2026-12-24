@@ -51,6 +51,8 @@ alter table public.api_keys       enable row level security;
 alter table public.subscriptions  enable row level security;
 alter table public.payments       enable row level security;
 alter table public.bookings       enable row level security;
+-- No policy on purpose: only the server touches webhook bookkeeping.
+alter table public.webhook_events enable row level security;
 
 -- A user can see/update only their own profile row.
 create policy users_self on public.users

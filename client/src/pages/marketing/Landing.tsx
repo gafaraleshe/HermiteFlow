@@ -1,64 +1,30 @@
-import { getLoginUrl } from "@/const";
+import { getSignupUrl } from "@/const";
+import { Container, MButton } from "@/marketing/primitives";
 import {
-  Container,
-  Eyebrow,
-  MButton,
-  SectionHeading,
-} from "@/marketing/primitives";
-import {
-  ProductDashboardMock,
+  BookingToInvoiceMock,
   InvoiceComposerMock,
-  AutomationMock,
+  ProductDashboardMock,
 } from "@/marketing/mockups";
 import {
-  ArrowRight,
-  FileText,
-  Send,
-  CreditCard,
-  BarChart3,
-  Users,
-  ShieldCheck,
-  Check,
-  Zap,
-  Globe,
-} from "lucide-react";
-import { Link } from "wouter";
+  FREE_CLIENT_LIMIT,
+  FREE_INVOICES_PER_MONTH,
+  PRO_PRICE,
+} from "@shared/plans";
 import { motion, useReducedMotion } from "motion/react";
-import { ProductShowcase } from "@/marketing/ProductShowcase";
-import { Badge, GridOverlay } from "@/brand/primitives";
-import { Reveal, Stagger, StaggerItem } from "@/marketing/motion";
-import BorderGlow from "@/marketing/BorderGlow";
+import { GridOverlay } from "@/brand/primitives";
 
-const features = [
+const steps = [
   {
-    icon: FileText,
-    title: "Beautiful invoices",
-    body: "Branded, itemized invoices with automatic VAT, discounts, and multi-currency totals — generated as pixel-perfect PDFs.",
+    title: "An enquiry arrives",
+    body: "Your booking site sends it over, or you add it yourself. It joins your pipeline with the date, the job and the quote.",
   },
   {
-    icon: Send,
-    title: "Send in one click",
-    body: "Send invoices by email with a branded message and PDF attachment, or share the generated document with your client.",
+    title: "It becomes an invoice",
+    body: "The client, the amount and the VAT are filled in. Check it, change anything, and it has the next invoice number.",
   },
   {
-    icon: CreditCard,
-    title: "Track invoice status",
-    body: "Keep drafts, sent, paid and overdue invoices organized in one place, with clear totals and due dates.",
-  },
-  {
-    icon: BarChart3,
-    title: "Revenue you can see",
-    body: "A live dashboard tracks invoice totals, outstanding balances, invoice counts, and overdue accounts.",
-  },
-  {
-    icon: Users,
-    title: "Clients, organized",
-    body: "Every client, contact, payment term, and invoice history in one place — with a tidy audit trail.",
-  },
-  {
-    icon: ShieldCheck,
-    title: "Secure by default",
-    body: "Authentication, role-based access, validated inputs, and protected server-side operations keep the application locked down.",
+    title: "You send it",
+    body: "The client gets an email with the PDF and how to pay you. If they're late, one click sends a reminder.",
   },
 ];
 
@@ -81,38 +47,28 @@ export default function Landing() {
       {/* ===== Hero ===== */}
       <section className="relative overflow-hidden">
         <GridOverlay />
-        <Container className="relative pb-[clamp(48px,7vw,90px)] pt-[clamp(64px,11vw,150px)]">
+        <Container className="relative pb-[clamp(48px,7vw,90px)] pt-[clamp(56px,8vw,110px)]">
           <motion.div className="flex flex-col items-start" {...rise(0)}>
-            <Badge live className="mb-6">
-              v1 API — live
-            </Badge>
             <h1 className="mkt-display max-w-[16ch] text-[clamp(34px,6.4vw,70px)] text-[var(--mkt-ink)]">
-              You decide who gets billed.{" "}
-              <em className="not-italic text-[var(--accent)]">
-                We handle the rest.
-              </em>
+              Turn the booking into a{" "}
+              <em className="not-italic text-[var(--accent)]">paid invoice</em>
             </h1>
-            <p className="mt-5 max-w-[62ch] text-[14px] leading-[1.5] text-[var(--mkt-ink-subtle)]">
-              HermiteFlow is a CRM and invoicing platform for photographers,
-              filmmakers, designers and studios. Manage clients, create branded
-              invoices, generate PDFs, and send invoices from one workspace.
-              By Gaffy Studios.
+            <p className="mt-6 max-w-[52ch] text-[18px] leading-relaxed text-[var(--mkt-ink-subtle)]">
+              Bookings, clients and invoices in one place, for photographers,
+              filmmakers and small studios.
             </p>
-            <div className="mt-[26px] flex flex-wrap gap-[10px]">
-              <MButton size="lg" href={getLoginUrl()}>
-                Open HermiteFlow
-                <ArrowRight className="h-4 w-4" />
+            <div className="mt-8 flex flex-wrap gap-3">
+              <MButton size="lg" href={getSignupUrl()}>
+                Create free account
               </MButton>
-              <MButton variant="secondary" size="lg" href="/docs">
-                Read the docs
+              <MButton variant="secondary" size="lg" href="/pricing">
+                See pricing
               </MButton>
             </div>
-            <div className="mt-5 flex items-center gap-2 text-[12.5px] text-[var(--mkt-ink-tertiary)]">
-              <Check className="h-3.5 w-3.5" />
-              Built as an independent project
-              <span className="mx-1 h-1 w-1 rounded-full bg-[var(--mkt-hairline-strong)]" />
-              Public API available
-            </div>
+            <p className="mt-5 text-[14px] text-[var(--mkt-ink-subtle)]">
+              Free for {FREE_CLIENT_LIMIT} clients and {FREE_INVOICES_PER_MONTH}{" "}
+              invoices a month. No card needed.
+            </p>
           </motion.div>
 
           <motion.div
@@ -124,174 +80,58 @@ export default function Landing() {
         </Container>
       </section>
 
-      {/* ===== Product in action ===== */}
-      <ProductShowcase />
-
-      {/* ===== Feature grid ===== */}
-      <section className="py-24">
-        <Container>
-          <SectionHeading
-            eyebrow="Everything you need"
-            title="A complete billing workflow, end to end"
-            description="From the first draft to the final email, HermiteFlow keeps clients, invoices, documents and statuses together."
-          />
-          <Stagger className="mt-14 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {features.map(f => (
-              <StaggerItem
-                key={f.title}
-                className="mkt-panel group rounded-xl p-6 transition-[colors,transform] duration-300 hover:-translate-y-1 hover:border-[var(--mkt-hairline-strong)]"
-              >
-                <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[var(--mkt-hairline)] bg-[var(--mkt-surface-2)] text-[var(--mkt-primary-hover)] transition-colors group-hover:border-[var(--mkt-primary)]/40">
-                  <f.icon className="h-5 w-5" />
-                </div>
-                <h3 className="mt-4 text-[18px] font-medium tracking-tight text-[var(--mkt-ink)]">
-                  {f.title}
-                </h3>
-                <p className="mt-2 text-[14px] leading-relaxed text-[var(--mkt-ink-subtle)]">
-                  {f.body}
-                </p>
-              </StaggerItem>
-            ))}
-          </Stagger>
-        </Container>
-      </section>
-
-      {/* ===== Feature spotlight: composer ===== */}
-      <section className="py-24">
-        <Container>
-          <div className="grid grid-cols-1 items-center gap-12 lg:grid-cols-2">
-            <div>
-              <Eyebrow>Create</Eyebrow>
-              <h2 className="mkt-display mt-4 text-[clamp(28px,4vw,42px)] text-[var(--mkt-ink)]">
-                Draft an invoice in seconds, not spreadsheets
-              </h2>
-              <p className="mt-5 text-[17px] leading-relaxed text-[var(--mkt-ink-subtle)]">
-                Pick a client, add line items, and watch totals, VAT, and the
-                live PDF preview update as you type. Auto-numbered, brand-ready,
-                and correct every time.
-              </p>
-              <ul className="mt-6 space-y-3">
-                {[
-                  "Automatic VAT and multi-currency totals",
-                  "Reusable line items and saved clients",
-                  "Live PDF preview with your branding",
-                ].map(item => (
-                  <li
-                    key={item}
-                    className="flex items-center gap-3 text-[15px] text-[var(--mkt-ink-muted)]"
-                  >
-                    <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[var(--mkt-primary)]/15">
-                      <Check className="h-3 w-3 text-[var(--mkt-primary-hover)]" />
-                    </span>
-                    {item}
-                  </li>
-                ))}
-              </ul>
-              <div className="mt-8">
-                <MButton variant="secondary" href="/features">
-                  Explore the editor
-                  <ArrowRight className="h-4 w-4" />
-                </MButton>
-              </div>
-            </div>
-            <Reveal delay={0.05}>
-              <InvoiceComposerMock />
-            </Reveal>
+      {/* ===== How it works ===== */}
+      <section className="border-t border-[var(--mkt-hairline)] py-20 sm:py-28">
+        <Container className="grid items-start gap-12 lg:grid-cols-2 lg:gap-20">
+          <div>
+            <h2 className="mkt-display max-w-[16ch] text-[clamp(28px,4vw,44px)] text-[var(--mkt-ink)]">
+              Type it once, not three times
+            </h2>
+            <ol className="mt-10 divide-y divide-[var(--mkt-hairline)] border-y border-[var(--mkt-hairline)]">
+              {steps.map((s, i) => (
+                <li key={s.title} className="grid grid-cols-[40px_1fr] py-6">
+                  <span className="pt-0.5 font-mono text-[14px] text-[var(--accent)]">
+                    {i + 1}
+                  </span>
+                  <div>
+                    <h3 className="text-[18px] font-medium text-[var(--mkt-ink)]">
+                      {s.title}
+                    </h3>
+                    <p className="mt-1.5 text-[15px] leading-relaxed text-[var(--mkt-ink-subtle)]">
+                      {s.body}
+                    </p>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          </div>
+          <div className="min-w-0 space-y-5 lg:sticky lg:top-24">
+            <BookingToInvoiceMock />
+            <InvoiceComposerMock />
           </div>
         </Container>
       </section>
 
-      {/* ===== Feature spotlight: automation ===== */}
-      <section className="py-24">
-        <Container>
-          <div className="grid grid-cols-1 items-center gap-12 lg:grid-cols-2">
-            <Reveal className="order-2 lg:order-1">
-              <AutomationMock />
-            </Reveal>
-            <div className="order-1 lg:order-2">
-              <Eyebrow>Automate</Eyebrow>
-              <h2 className="mkt-display mt-4 text-[clamp(28px,4vw,42px)] text-[var(--mkt-ink)]">
-                Scheduled reminders for invoices
-              </h2>
-              <p className="mt-5 text-[17px] leading-relaxed text-[var(--mkt-ink-subtle)]">
-                Configure reminder schedules and keep invoice follow-ups
-                consistent without maintaining a separate spreadsheet or task
-                list.
-              </p>
-              <div className="mt-8 grid grid-cols-2 gap-4">
-                <div className="mkt-panel rounded-lg p-4">
-                  <Zap className="h-5 w-5 text-[var(--mkt-primary-hover)]" />
-                  <div className="mt-3 text-[15px] font-medium text-[var(--mkt-ink)]">
-                    Smart schedules
-                  </div>
-                  <div className="mt-1 text-[13px] text-[var(--mkt-ink-subtle)]">
-                    Trigger reminders by due date or status.
-                  </div>
-                </div>
-                <div className="mkt-panel rounded-lg p-4">
-                  <Globe className="h-5 w-5 text-[var(--mkt-primary-hover)]" />
-                  <div className="mt-3 text-[15px] font-medium text-[var(--mkt-ink)]">
-                    Email delivery
-                  </div>
-                  <div className="mt-1 text-[13px] text-[var(--mkt-ink-subtle)]">
-                    Send invoice emails with branded templates.
-                  </div>
-                </div>
-              </div>
-            </div>
+      {/* ===== Price ===== */}
+      <section className="border-t border-[var(--mkt-hairline)] py-20 pb-28">
+        <Container className="flex flex-col items-start gap-8 md:flex-row md:items-end md:justify-between">
+          <div>
+            <h2 className="mkt-display max-w-[18ch] text-[clamp(28px,4.5vw,46px)] text-[var(--mkt-ink)]">
+              Free until you&apos;re busy, then £{PRO_PRICE.monthly} a month
+            </h2>
+            <p className="mt-4 max-w-[50ch] text-[17px] text-[var(--mkt-ink-subtle)]">
+              Pro removes the limits on clients and invoices. We never take a
+              cut of what you&apos;re paid.
+            </p>
           </div>
-        </Container>
-      </section>
-
-      {/* ===== CTA banner ===== */}
-      <section className="pb-28">
-        <Container>
-          <BorderGlow
-            className="px-8 py-16 text-center sm:px-16"
-            backgroundColor="var(--mkt-surface-1)"
-            borderRadius={24}
-            glowColor="232 60 68"
-            colors={["#5e6ad2", "#828fff", "#38bdf8"]}
-            glowRadius={48}
-            glowIntensity={1}
-            edgeSensitivity={34}
-            coneSpread={26}
-          >
-            <div
-              className="pointer-events-none absolute inset-0 opacity-40"
-              style={{
-                background:
-                  "radial-gradient(60% 120% at 50% 0%, rgba(94,106,210,0.35), transparent 70%)",
-              }}
-            />
-            <div className="relative">
-              <h2 className="mkt-display mx-auto max-w-[18ch] text-[clamp(28px,4.5vw,46px)] text-[var(--mkt-ink)]">
-                Explore the project
-              </h2>
-              <p className="mx-auto mt-4 max-w-[52ch] text-[17px] text-[var(--mkt-ink-subtle)]">
-                See the current product, documentation and public API. Features
-                that are not implemented are kept out of the main experience.
-              </p>
-              <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
-                <MButton size="lg" href={getLoginUrl()}>
-                  Open HermiteFlow
-                  <ArrowRight className="h-4 w-4" />
-                </MButton>
-                <MButton variant="secondary" size="lg" href="/docs">
-                  View documentation
-                </MButton>
-              </div>
-              <p className="mt-6 text-[13px] text-[var(--mkt-ink-tertiary)]">
-                Already have an account?{" "}
-                <Link
-                  href="/dashboard"
-                  className="text-[var(--mkt-primary-hover)] hover:underline"
-                >
-                  Go to dashboard
-                </Link>
-              </p>
-            </div>
-          </BorderGlow>
+          <div className="flex flex-wrap gap-3">
+            <MButton size="lg" href={getSignupUrl()}>
+              Create free account
+            </MButton>
+            <MButton variant="secondary" size="lg" href="/login">
+              Sign in
+            </MButton>
+          </div>
         </Container>
       </section>
     </>

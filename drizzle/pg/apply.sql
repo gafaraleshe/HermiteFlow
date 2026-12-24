@@ -117,6 +117,9 @@ CREATE TABLE "organizations" (
 	"logo_url" text,
 	"default_currency" varchar(3) DEFAULT 'GBP' NOT NULL,
 	"default_vat_rate" numeric(5, 2) DEFAULT '20.00' NOT NULL,
+	"address" text,
+	"vat_number" varchar(32),
+	"payment_details" text,
 	"invoice_seq" integer DEFAULT 0 NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
@@ -251,6 +254,8 @@ alter table public.api_keys       enable row level security;
 alter table public.subscriptions  enable row level security;
 alter table public.payments       enable row level security;
 alter table public.bookings       enable row level security;
+-- No policy on purpose: only the server touches webhook bookkeeping.
+alter table public.webhook_events enable row level security;
 
 -- A user can see/update only their own profile row.
 create policy users_self on public.users

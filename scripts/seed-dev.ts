@@ -23,7 +23,7 @@ import {
   createBooking,
   createClient,
   createInvoice,
-  flagOverdueInvoices,
+  flagOverdueInvoicesForOrg,
   resolveActiveContext,
   updateInvoiceStatus,
 } from "../server/db";
@@ -254,7 +254,7 @@ async function main() {
   // One seeded invoice is sent and past its due date. Overdue is a derived state
   // applied by a job (dashboard.flagOverdue / the cron endpoint), so run it here
   // — otherwise the seed leaves data the dashboard reports as not-yet-overdue.
-  const flagged = await flagOverdueInvoices();
+  const flagged = await flagOverdueInvoicesForOrg(orgId);
   console.log(`✓ flagged ${flagged} invoice(s) overdue`);
 
   /* ── bookings (inbound enquiries from a booking site) ─────────────────── */
