@@ -3,7 +3,12 @@ import {
   updateClientSchema,
   clientIdSchema,
   createInvoiceSchema,
-  updateInvoiceSchema,
+  updateInvoiceByIdSchema,
+  recordPaymentSchema,
+  paymentIdSchema,
+  createRecurringSchema,
+  updateRecurringSchema,
+  publicInvoiceSchema,
   invoiceIdSchema,
   invoiceStatusSchema,
   listQuerySchema,
@@ -31,111 +36,15 @@ import {
 import { TRPCError } from "@trpc/server";
 import { limitsFor } from "@shared/plans";
 import { billingEnabled, createCheckout, createPortal } from "./billing";
-import { sendInvoiceEmail } from "./emailService";
-import { MailNotConfiguredError } from "./mailer";
-import { invoiceFilename, renderInvoicePdf } from "./pdfGenerator";
-import { createThrottle } from "./throttle";
+import { invoiceUrl } from "./appUrl";
+import { emailInvoice, loadForPdf, renderInvoice } from "./invoiceDelivery";
+import { invoiceTotals } from "@shared/invoiceMath";
+import { toCsv } from "./csv";
+import { assertWithinPlan } from "./planLimits";
 import * as db from "./db";
 
 /** Convert a UTC millisecond timestamp to a Postgres `YYYY-MM-DD` date. */
 const toDate = (ms: number) => new Date(ms).toISOString().slice(0, 10);
-
-/**
- * Free-plan limits. They only apply while Pro can actually be bought, so nobody
- * is ever stopped without a way to carry on.
- */
-async function assertWithinPlan(
-  orgId: string,
-  adding: "clients" | "invoicesPerMonth"
-) {
-  if (!billingEnabled()) return;
-  const org = await db.getOrganization(orgId);
-  const limit = limitsFor(org.plan)[adding];
-  if (limit === null) return;
-  const usage = await db.getUsage(orgId);
-  const used = adding === "clients" ? usage.clients : usage.invoicesThisMonth;
-  if (used < limit) return;
-  throw new TRPCError({
-    code: "FORBIDDEN",
-    message: `The free plan includes ${limit} ${adding === "clients" ? "clients" : "invoices a month"}. Upgrade to Pro in Settings → Billing for unlimited.`,
-  });
-}
-
-// Anyone can open an account, so bound how much mail one workspace can send.
-const mailThrottle = createThrottle({ max: 30, windowMs: 60 * 60_000 });
-
-async function loadForPdf(invoiceId: string, orgId: string) {
-  const invoice = await db.getInvoiceById(invoiceId, orgId);
-  if (!invoice)
-    throw new TRPCError({ code: "NOT_FOUND", message: "Invoice not found" });
-  const org = await db.getOrganization(orgId);
-  const pdf = {
-    filename: invoiceFilename(invoice.number),
-    content: await renderInvoicePdf(invoice, org),
-  };
-  return { invoice, org, pdf };
-}
-
-/** Email an invoice with its PDF attached, and mark a draft as sent. */
-async function emailInvoice(
-  invoiceId: string,
-  orgId: string,
-  opts: { to?: string; message?: string; reminder?: boolean } = {}
-): Promise<{ sentTo: string }> {
-  const { invoice, org, pdf } = await loadForPdf(invoiceId, orgId);
-  const to = opts.to || invoice.clientEmail;
-  if (!to)
-    throw new TRPCError({
-      code: "BAD_REQUEST",
-      message: "No recipient email address",
-    });
-  if (
-    opts.reminder &&
-    invoice.status !== "sent" &&
-    invoice.status !== "overdue"
-  )
-    throw new TRPCError({
-      code: "PRECONDITION_FAILED",
-      message:
-        "Reminders are for invoices that have been sent and not yet paid.",
-    });
-  if (mailThrottle(orgId))
-    throw new TRPCError({
-      code: "TOO_MANY_REQUESTS",
-      message:
-        "You've sent a lot of email in the last hour. Please try again later.",
-    });
-
-  try {
-    await sendInvoiceEmail({
-      to,
-      invoiceNumber: invoice.number,
-      clientName: invoice.clientName || "Client",
-      total: invoice.total,
-      currency: invoice.currency,
-      dueDate: invoice.dueDate,
-      paid: invoice.status === "paid",
-      sellerName: org.name,
-      replyTo: org.billingEmail,
-      paymentDetails: org.paymentDetails,
-      message: opts.message,
-      reminder: opts.reminder,
-      pdf,
-    });
-  } catch (err) {
-    console.error("[invoice] email failed:", err);
-    throw new TRPCError({
-      code: "INTERNAL_SERVER_ERROR",
-      message:
-        err instanceof MailNotConfiguredError
-          ? "The invoice wasn't sent: email isn't set up on this server yet. You can download the PDF and send it yourself."
-          : "The invoice wasn't sent: the email service refused it. Please check the address and try again.",
-    });
-  }
-  if (invoice.status === "draft")
-    await db.updateInvoiceStatus(invoiceId, orgId, "sent");
-  return { sentTo: to };
-}
 
 // ─── Client Router ──────────────────────────────────────────────────────────
 
@@ -199,6 +108,74 @@ const clientRouter = router({
     }),
 });
 
+// ─── Invoice helpers ────────────────────────────────────────────────────────
+
+/** Refuse totals too large for the database before it does, with a reason. */
+function assertStorable(
+  items: Parameters<typeof invoiceTotals>[0],
+  p: {
+    vatRate: number;
+    discountType?: "percent" | "amount" | null;
+    discountValue?: number;
+  }
+) {
+  const { subtotal, total } = invoiceTotals(items, {
+    taxRate: p.vatRate,
+    discountType: p.discountType,
+    discountValue: p.discountValue,
+  });
+  if (Math.max(subtotal, total) > 999_999_999.99)
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "That total is too large for one invoice.",
+    });
+}
+
+/** Turn a refused payment into a message the person can act on. */
+async function paymentErrors<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (err) {
+    if (err instanceof db.PaymentError)
+      throw new TRPCError({
+        code: "PRECONDITION_FAILED",
+        message: err.message,
+      });
+    throw err;
+  }
+}
+
+/**
+ * Move an invoice by hand. "Overdue" and "sent" follow from the due date, so
+ * asking for either just issues the invoice; "paid" records the balance.
+ */
+async function changeStatus(
+  invoice: db.FullInvoice,
+  org: string,
+  to: "draft" | "sent" | "paid" | "overdue" | "void"
+) {
+  const refuse = (message: string) =>
+    new TRPCError({ code: "PRECONDITION_FAILED", message });
+  if (invoice.status === to) return invoice;
+  if (invoice.status === "void")
+    throw refuse("This invoice is void. Duplicate it to start again.");
+  if (to === "paid")
+    return paymentErrors(() => db.recordPayment(invoice.id, org));
+  if (to === "sent" || to === "overdue") {
+    if (invoice.status === "paid")
+      throw refuse("Remove the payment to reopen this invoice.");
+    if (invoice.status === "draft")
+      await db.markInvoiceSent(invoice.id, org, { type: "marked_sent" });
+    return db.getInvoiceById(invoice.id, org);
+  }
+  if (invoice.payments.length > 0)
+    throw refuse("This invoice has payments against it. Remove them first.");
+  if (to === "draft") return db.reopenInvoice(invoice.id, org);
+  if (invoice.status === "draft")
+    throw refuse("A draft can be deleted instead.");
+  return db.voidInvoice(invoice.id, org);
+}
+
 // ─── Invoice Router ─────────────────────────────────────────────────────────
 
 const invoiceRouter = router({
@@ -225,8 +202,19 @@ const invoiceRouter = router({
           code: "NOT_FOUND",
           message: "Invoice not found",
         });
-      return invoice;
+      return { ...invoice, url: invoiceUrl(invoice.publicToken) };
     }),
+
+  events: protectedProcedure
+    .input(invoiceIdSchema)
+    .query(({ ctx, input }) =>
+      db.getInvoiceEvents(input.id, ctx.active.organizationId)
+    ),
+
+  /** Things billed before, to fill in new lines. */
+  suggestions: protectedProcedure.query(({ ctx }) =>
+    db.getLineSuggestions(ctx.active.organizationId)
+  ),
 
   create: writeProcedure
     .input(createInvoiceSchema)
@@ -239,8 +227,9 @@ const invoiceRouter = router({
       await assertWithinPlan(org, "invoicesPerMonth");
 
       const { lineItems: items, ...inv } = input;
-      const vatRate =
-        inv.vatRate ?? Number((await db.getOrganization(org)).defaultVatRate);
+      const defaults = await db.getOrganization(org);
+      const vatRate = inv.vatRate ?? Number(defaults.defaultVatRate);
+      assertStorable(items, { ...inv, vatRate });
       return db.createInvoice(
         org,
         {
@@ -248,14 +237,19 @@ const invoiceRouter = router({
           issueDate: toDate(inv.issueDate),
           dueDate: toDate(inv.dueDate),
           vatRate,
-          notes: inv.notes ?? null,
+          currency: inv.currency ?? defaults.defaultCurrency,
+          reference: inv.reference || null,
+          discountType: inv.discountType,
+          discountValue: inv.discountValue,
+          remindersEnabled: inv.remindersEnabled,
+          notes: inv.notes === undefined ? defaults.defaultNotes : inv.notes,
         },
         items
       );
     }),
 
   update: writeProcedure
-    .input(invoiceIdSchema.merge(updateInvoiceSchema))
+    .input(updateInvoiceByIdSchema)
     .mutation(async ({ ctx, input }) => {
       const org = ctx.active.organizationId;
       const { id, lineItems: items, status: _status, ...data } = input;
@@ -266,12 +260,25 @@ const invoiceRouter = router({
           code: "NOT_FOUND",
           message: "Invoice not found",
         });
-      if (existing.status === "paid") {
+      if (existing.status === "paid" || existing.status === "void") {
         throw new TRPCError({
           code: "PRECONDITION_FAILED",
-          message: "Cannot edit a paid invoice",
+          message: `Cannot edit a ${existing.status} invoice`,
         });
       }
+      if (existing.payments.length > 0) {
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message:
+            "This invoice has payments against it. Remove them before editing.",
+        });
+      }
+      if (items)
+        assertStorable(items, {
+          vatRate: data.vatRate ?? Number(existing.taxRate),
+          discountType: data.discountType,
+          discountValue: data.discountValue,
+        });
       if (data.clientId) {
         const client = await db.getClientById(data.clientId, org);
         if (!client)
@@ -289,7 +296,12 @@ const invoiceRouter = router({
           issueDate: data.issueDate ? toDate(data.issueDate) : undefined,
           dueDate: data.dueDate ? toDate(data.dueDate) : undefined,
           vatRate: data.vatRate,
-          notes: data.notes ?? undefined,
+          currency: data.currency,
+          reference: data.reference,
+          discountType: data.discountType,
+          discountValue: data.discountValue,
+          remindersEnabled: data.remindersEnabled,
+          notes: data.notes,
         },
         items
       );
@@ -305,7 +317,38 @@ const invoiceRouter = router({
           code: "NOT_FOUND",
           message: "Invoice not found",
         });
-      return db.updateInvoiceStatus(input.id, org, input.status);
+      return changeStatus(existing, org, input.status);
+    }),
+
+  /** Record money received: part of the balance, or all of it. */
+  recordPayment: writeProcedure
+    .input(recordPaymentSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { invoiceId, ...payment } = input;
+      return paymentErrors(() =>
+        db.recordPayment(invoiceId, ctx.active.organizationId, payment)
+      );
+    }),
+
+  deletePayment: writeProcedure
+    .input(paymentIdSchema)
+    .mutation(async ({ ctx, input }) => {
+      const row = await db.deletePayment(input.id, ctx.active.organizationId);
+      if (!row)
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "Payment not found",
+        });
+      return { success: true } as const;
+    }),
+
+  duplicate: writeProcedure
+    .input(invoiceIdSchema)
+    .mutation(async ({ ctx, input }) => {
+      const org = ctx.active.organizationId;
+      const { invoice } = await loadForPdf(input.id, org);
+      await assertWithinPlan(org, "invoicesPerMonth");
+      return db.duplicateInvoice(invoice, org);
     }),
 
   delete: writeProcedure
@@ -318,20 +361,73 @@ const invoiceRouter = router({
           code: "NOT_FOUND",
           message: "Invoice not found",
         });
-      if (existing.status === "paid") {
+      // Its number has been used, so the record has to stay.
+      if (existing.status !== "draft") {
         throw new TRPCError({
           code: "PRECONDITION_FAILED",
-          message: "Cannot delete a paid invoice",
+          message:
+            existing.status === "paid"
+              ? "Cannot delete a paid invoice"
+              : "Only drafts can be deleted. Void this invoice instead.",
         });
       }
       return db.deleteInvoice(input.id, org);
     }),
 
+  /** Every invoice as a spreadsheet, for an accountant. */
+  exportCsv: protectedProcedure.mutation(async ({ ctx }) => {
+    const rows = await db.getInvoices(ctx.active.organizationId, {
+      limit: 20_000,
+    });
+    return {
+      csv: toCsv([
+        [
+          "Number",
+          "Status",
+          "Issue date",
+          "Due date",
+          "Client",
+          "Company",
+          "Reference",
+          "Currency",
+          "Subtotal",
+          "Discount",
+          "VAT",
+          "Total",
+          "Paid",
+          "Balance",
+          "Paid on",
+        ],
+        ...rows.map(i => [
+          i.number,
+          i.status,
+          i.issueDate,
+          i.dueDate,
+          i.clientName,
+          i.clientCompany,
+          i.reference,
+          i.currency,
+          i.subtotal,
+          i.discountAmount,
+          i.taxAmount,
+          i.total,
+          i.amountPaid,
+          i.status === "void" || i.status === "draft" ? 0 : i.balance,
+          i.paidAt?.toISOString().slice(0, 10),
+        ]),
+      ]),
+    };
+  }),
+
   /** The rendered PDF, base64-encoded. */
   generatePdf: protectedProcedure
     .input(invoiceIdSchema)
     .mutation(async ({ ctx, input }) => {
-      const { pdf } = await loadForPdf(input.id, ctx.active.organizationId);
+      const { invoice, org } = await loadForPdf(
+        input.id,
+        ctx.active.organizationId
+      );
+      const pdf = await renderInvoice(invoice, org);
       return {
         filename: pdf.filename,
         base64: pdf.content.toString("base64"),
@@ -347,6 +443,137 @@ const invoiceRouter = router({
         input
       );
       return { success: true, sentTo };
+    }),
+});
+
+// ─── Recurring Invoices Router ──────────────────────────────────────────────
+
+const today = () => new Date().toISOString().slice(0, 10);
+
+const recurringRouter = router({
+  list: protectedProcedure.query(({ ctx }) =>
+    db.getRecurring(ctx.active.organizationId)
+  ),
+  create: writeProcedure
+    .input(createRecurringSchema)
+    .mutation(async ({ ctx, input }) => {
+      const org = ctx.active.organizationId;
+      const { invoice } = await loadForPdf(input.invoiceId, org);
+      if (input.nextRunDate <= today())
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "Choose a first date after today.",
+        });
+      if (input.endDate && input.endDate < input.nextRunDate)
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "The end date is before the first invoice.",
+        });
+      return db.createRecurring(invoice, org, input);
+    }),
+  update: writeProcedure
+    .input(updateRecurringSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { id, ...patch } = input;
+      if (patch.nextRunDate && patch.nextRunDate <= today())
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "Choose a date after today.",
+        });
+      const row = await db.updateRecurring(
+        id,
+        ctx.active.organizationId,
+        patch
+      );
+      if (!row)
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "Repeating invoice not found",
+        });
+      return row;
+    }),
+  delete: writeProcedure
+    .input(paymentIdSchema)
+    .mutation(({ ctx, input }) =>
+      db.deleteRecurring(input.id, ctx.active.organizationId)
+    ),
+});
+
+// ─── Public Invoice Router ──────────────────────────────────────────────────
+// What a client sees at /i/<token>. Return only what is printed on the invoice:
+// no ids, internal dates or anything about the workspace.
+
+async function publicInvoice(token: string) {
+  const invoice = await db.getInvoiceByToken(token);
+  if (!invoice)
+    throw new TRPCError({ code: "NOT_FOUND", message: "Invoice not found" });
+  return { invoice, org: await db.getOrganization(invoice.organizationId) };
+}
+
+const publicInvoiceRouter = router({
+  get: publicProcedure.input(publicInvoiceSchema).query(async ({ input }) => {
+    const { invoice: i, org } = await publicInvoice(input.token);
+    return {
+      seller: {
+        name: org.name,
+        address: org.address,
+        billingEmail: org.billingEmail,
+        vatNumber: org.vatNumber,
+        logoUrl: org.logoUrl,
+        paymentDetails: org.paymentDetails,
+        paymentLinkUrl: org.paymentLinkUrl,
+      },
+      invoice: {
+        number: i.number,
+        status: i.status,
+        currency: i.currency,
+        issueDate: i.issueDate,
+        dueDate: i.dueDate,
+        reference: i.reference,
+        taxRate: i.taxRate,
+        discountType: i.discountType,
+        discountValue: i.discountValue,
+        amountPaid: i.amountPaid,
+        balance: i.balance,
+        total: i.total,
+        notes: i.notes,
+        clientName: i.clientName,
+        clientEmail: i.clientEmail,
+        clientCompany: i.clientCompany,
+        clientAddressLine1: i.clientAddressLine1,
+        clientAddressLine2: i.clientAddressLine2,
+        clientCity: i.clientCity,
+        clientPostcode: i.clientPostcode,
+        clientCountry: i.clientCountry,
+        lineItems: i.lineItems.map(li => ({
+          description: li.description,
+          quantity: li.quantity,
+          unitPrice: li.unitPrice,
+          taxRate: li.taxRate,
+        })),
+      },
+    };
+  }),
+  viewed: publicProcedure
+    .input(publicInvoiceSchema)
+    .mutation(async ({ ctx, input }) => {
+      // The sender checking their own invoice isn't the client reading it.
+      const mine =
+        ctx.active &&
+        (await db.getInvoiceByToken(input.token))?.organizationId ===
+          ctx.active.organizationId;
+      if (!mine) await db.recordInvoiceView(input.token);
+      return { success: true } as const;
+    }),
+  pdf: publicProcedure
+    .input(publicInvoiceSchema)
+    .mutation(async ({ input }) => {
+      const { invoice, org } = await publicInvoice(input.token);
+      const pdf = await renderInvoice(invoice, org);
+      return {
+        filename: pdf.filename,
+        base64: pdf.content.toString("base64"),
+      };
     }),
 });
 
@@ -387,6 +614,14 @@ const orgRouter = router({
       vatNumber: org.vatNumber,
       paymentDetails: org.paymentDetails,
       defaultVatRate: Number(org.defaultVatRate),
+      defaultCurrency: org.defaultCurrency,
+      defaultNotes: org.defaultNotes,
+      paymentLinkUrl: org.paymentLinkUrl,
+      invoicePrefix: org.invoicePrefix,
+      nextInvoiceSeq: org.invoiceSeq + 1,
+      logoUrl: org.logoUrl,
+      autoReminders: org.autoReminders,
+      reminderDays: org.reminderDays,
     };
   }),
   updateSettings: adminProcedure
@@ -670,6 +905,8 @@ export const appRouter = router({
   billing: billingRouter,
   clients: clientRouter,
   invoice: invoiceRouter,
+  recurring: recurringRouter,
+  publicInvoice: publicInvoiceRouter,
   booking: bookingRouter,
   dashboard: dashboardRouter,
   apiKeys: apiKeysRouter,

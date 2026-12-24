@@ -1,199 +1,209 @@
-import { trpc } from "@/lib/trpc";
-import { Card, CardContent } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
+import { useEffect, useMemo, useState } from "react";
+import { useLocation } from "wouter";
+import { Download, FileText, Plus, Search } from "lucide-react";
+import { toast } from "sonner";
+import { keepPreviousData } from "@tanstack/react-query";
+import { InvoiceStatus } from "@/components/InvoiceStatus";
+import { Pager, PAGE_SIZE } from "@/components/Pager";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Plus, Search, FileText } from "lucide-react";
-import { Pager, PAGE_SIZE } from "@/components/Pager";
-import { useEffect, useState, useMemo } from "react";
-import { useLocation } from "wouter";
+import { saveFile } from "@/lib/download";
+import { dueLabel, localDay, money, shortDate } from "@/lib/format";
+import { trpc } from "@/lib/trpc";
+import { cn } from "@/lib/utils";
 
-function formatCurrency(value: number | string, currency: string): string {
-  const num = typeof value === "string" ? parseFloat(value) : value;
-  return new Intl.NumberFormat("en-GB", { style: "currency", currency }).format(
-    num
-  );
+const FILTERS = ["all", "draft", "sent", "overdue", "paid", "void"] as const;
+type Filter = (typeof FILTERS)[number];
+
+/** Wait for a pause in typing before searching. */
+function useSettled(value: string, ms = 200) {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    const t = setTimeout(() => setSettled(value), ms);
+    return () => clearTimeout(t);
+  }, [value, ms]);
+  return settled;
 }
-function formatDate(date: Date | string): string {
-  return new Intl.DateTimeFormat("en-GB", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  }).format(new Date(date));
-}
-const statusColors: Record<string, string> = {
-  draft: "bg-gray-100 text-gray-700",
-  sent: "bg-blue-100 text-blue-700",
-  paid: "bg-emerald-100 text-emerald-700",
-  overdue: "bg-red-100 text-red-700",
-};
-const statusFilters = ["all", "draft", "sent", "paid", "overdue"] as const;
 
 export default function InvoicesPage() {
   const [, setLocation] = useLocation();
-  const [statusFilter, setStatusFilter] = useState<string>("all");
-  const [search, setSearch] = useState("");
+  const utils = trpc.useUtils();
+  const [status, setStatus] = useState<Filter>("all");
+  const [typed, setTyped] = useState("");
+  const search = useSettled(typed.trim());
   const [offset, setOffset] = useState(0);
-  useEffect(() => setOffset(0), [statusFilter, search]);
-  const queryInput = useMemo(
+  useEffect(() => setOffset(0), [status, search]);
+  const input = useMemo(
     () => ({
-      status: statusFilter as any,
+      status,
       search: search || undefined,
       limit: PAGE_SIZE,
       offset,
     }),
-    [statusFilter, search, offset]
+    [status, search, offset]
   );
-  const { data, isLoading } = trpc.invoice.list.useQuery(queryInput);
+  const { data, error, isPlaceholderData } = trpc.invoice.list.useQuery(input, {
+    placeholderData: keepPreviousData,
+  });
+  const exportCsv = trpc.invoice.exportCsv.useMutation({
+    onSuccess: ({ csv }) =>
+      saveFile(
+        `invoices-${localDay()}.csv`,
+        // The mark makes Excel read £ and accents correctly.
+        new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8" })
+      ),
+    onError: err => toast.error(err.message),
+  });
+
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Invoices</h1>
-          <p className="text-muted-foreground text-sm mt-1">
-            Drafts, sent, paid and overdue
-          </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-bold tracking-tight">Invoices</h1>
+        <div className="flex gap-2">
+          <Button
+            variant="outline"
+            disabled={exportCsv.isPending || !data?.total}
+            onClick={() => exportCsv.mutate()}
+          >
+            <Download className="mr-1.5 h-4 w-4" aria-hidden="true" />
+            Export
+          </Button>
+          <Button onClick={() => setLocation("/invoices/new")}>
+            <Plus className="mr-1.5 h-4 w-4" aria-hidden="true" />
+            New invoice
+          </Button>
         </div>
-        <Button
-          type="button"
-          onClick={() => setLocation("/invoices/new")}
-          size="sm"
-        >
-          <Plus className="h-4 w-4 mr-1.5" aria-hidden="true" />
-          New invoice
-        </Button>
       </div>
-      <div className="flex flex-col sm:flex-row gap-3">
-        <div className="relative flex-1 max-w-sm">
+
+      <div className="flex flex-wrap gap-3">
+        <div className="relative w-full max-w-xs">
           <label htmlFor="invoice-search" className="sr-only">
             Search invoices
           </label>
           <Search
-            className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground"
+            className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
             aria-hidden="true"
           />
           <Input
             id="invoice-search"
             type="search"
             placeholder="Invoice number or client"
-            value={search}
-            onChange={e => setSearch(e.target.value)}
+            value={typed}
+            onChange={e => setTyped(e.target.value)}
             className="pl-9"
           />
         </div>
         <div
-          className="flex flex-wrap gap-1.5"
+          className="flex flex-wrap gap-1"
           role="group"
-          aria-label="Filter invoices by status"
+          aria-label="Show invoices that are"
         >
-          {statusFilters.map(s => (
+          {FILTERS.map(f => (
             <Button
-              key={s}
-              type="button"
-              aria-pressed={statusFilter === s}
-              variant={statusFilter === s ? "default" : "outline"}
+              key={f}
               size="sm"
-              onClick={() => setStatusFilter(s)}
-              className="capitalize text-xs"
+              variant={status === f ? "secondary" : "ghost"}
+              aria-pressed={status === f}
+              onClick={() => setStatus(f)}
+              className="h-9 capitalize"
             >
-              {s}
+              {f}
             </Button>
           ))}
         </div>
       </div>
-      <Card>
+
+      <Card className="py-0">
         <CardContent className="p-0">
-          {isLoading ? (
-            <div
-              className="p-6 space-y-3"
-              aria-busy="true"
-              aria-label="Loading invoices"
-            >
+          {error ? (
+            <p role="alert" className="py-12 text-center text-muted-foreground">
+              We couldn&apos;t load your invoices. Refresh to try again.
+            </p>
+          ) : !data ? (
+            <div className="space-y-3 p-6" aria-busy="true">
               {[1, 2, 3, 4, 5].map(i => (
                 <Skeleton key={i} className="h-12 w-full" />
               ))}
             </div>
-          ) : !data || data.items.length === 0 ? (
-            <div className="text-center py-12 text-muted-foreground">
+          ) : data.items.length === 0 ? (
+            <div className="py-14 text-center text-sm text-muted-foreground">
               <FileText
-                className="h-10 w-10 mx-auto mb-3 opacity-40"
+                className="mx-auto mb-3 h-8 w-8 opacity-40"
                 aria-hidden="true"
               />
-              <p className="text-sm font-medium">
-                {search || statusFilter !== "all"
-                  ? "No invoices match"
-                  : "No invoices yet"}
-              </p>
+              {search || status !== "all"
+                ? "No invoices match."
+                : "Your invoices will appear here."}
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full">
-                <caption className="sr-only">Invoices</caption>
-                <thead>
-                  <tr className="border-b bg-muted/30">
-                    {[
-                      "Invoice",
-                      "Client",
-                      "Net",
-                      "VAT",
-                      "Total",
-                      "Status",
-                      "Due",
-                    ].map(h => (
-                      <th
-                        key={h}
-                        scope="col"
-                        className="text-left text-xs font-medium text-muted-foreground uppercase tracking-wider py-3 px-4"
-                      >
-                        {h}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.items.map(inv => (
-                    <tr
-                      key={inv.id}
-                      className="border-b last:border-0 hover:bg-muted/50 transition-colors"
+            <ul
+              className={cn(
+                "divide-y transition-opacity",
+                isPlaceholderData && "opacity-60"
+              )}
+            >
+              {data.items.map(inv => {
+                const open = inv.status === "sent" || inv.status === "overdue";
+                const part = Number(inv.amountPaid) > 0 && open;
+                return (
+                  <li key={inv.id}>
+                    <a
+                      href={`/invoices/${inv.id}`}
+                      onClick={e => {
+                        if (e.metaKey || e.ctrlKey) return;
+                        e.preventDefault();
+                        setLocation(`/invoices/${inv.id}`);
+                      }}
+                      onPointerEnter={() =>
+                        utils.invoice.getById.prefetch(
+                          { id: inv.id },
+                          { staleTime: 30_000 }
+                        )
+                      }
+                      className="grid grid-cols-[1fr_auto] items-center gap-x-6 gap-y-1 px-5 py-3.5 transition-colors hover:bg-muted/50 focus-visible:bg-muted/50 md:grid-cols-[1.5fr_1fr_1fr_auto]"
                     >
-                      <td className="py-3 px-4">
-                        <button
-                          type="button"
-                          className="font-mono text-sm font-medium underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
-                          onClick={() => setLocation(`/invoices/${inv.id}`)}
-                        >
+                      <span className="min-w-0">
+                        <span className="block truncate text-sm font-medium">
+                          {inv.clientName ?? "Client"}
+                          {inv.clientCompany && (
+                            <span className="font-normal text-muted-foreground">
+                              {" "}
+                              {inv.clientCompany}
+                            </span>
+                          )}
+                        </span>
+                        <span className="font-mono text-xs text-muted-foreground">
                           {inv.number}
-                        </button>
-                      </td>
-                      <td className="py-3 px-4 text-sm">
-                        {inv.clientName || "—"}
-                      </td>
-                      <td className="py-3 px-4 text-sm font-mono text-muted-foreground">
-                        {formatCurrency(inv.subtotal, inv.currency)}
-                      </td>
-                      <td className="py-3 px-4 text-sm font-mono text-muted-foreground">
-                        {formatCurrency(inv.taxAmount, inv.currency)}
-                      </td>
-                      <td className="py-3 px-4 text-sm font-mono font-semibold">
-                        {formatCurrency(inv.total, inv.currency)}
-                      </td>
-                      <td className="py-3 px-4">
-                        <Badge
-                          variant="secondary"
-                          className={`${statusColors[inv.status] || ""} text-xs capitalize`}
-                        >
-                          {inv.status}
-                        </Badge>
-                      </td>
-                      <td className="py-3 px-4 text-sm text-muted-foreground">
-                        {formatDate(inv.dueDate)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                        </span>
+                      </span>
+                      <span className="max-md:order-3">
+                        <InvoiceStatus status={inv.status} partPaid={part} />
+                        {open && inv.viewedAt && (
+                          <span className="block text-xs text-muted-foreground">
+                            Opened by client
+                          </span>
+                        )}
+                      </span>
+                      <span className="text-sm text-muted-foreground max-md:order-4 max-md:text-right max-md:text-xs">
+                        {open
+                          ? dueLabel(inv.dueDate)
+                          : shortDate(inv.issueDate)}
+                      </span>
+                      <span className="text-right font-mono text-sm font-semibold tabular-nums">
+                        {money(part ? inv.balance : inv.total, inv.currency)}
+                        {part && (
+                          <span className="block text-xs font-normal text-muted-foreground">
+                            of {money(inv.total, inv.currency)}
+                          </span>
+                        )}
+                      </span>
+                    </a>
+                  </li>
+                );
+              })}
+            </ul>
           )}
           <Pager
             offset={offset}
@@ -202,11 +212,9 @@ export default function InvoicesPage() {
           />
         </CardContent>
       </Card>
-      <div className="sr-only" aria-live="polite" aria-atomic="true">
-        {search
-          ? `Showing search results for ${search}`
-          : `Showing ${data?.items.length ?? 0} invoices`}
-      </div>
+      <p className="sr-only" role="status">
+        {data && `${data.total} invoices`}
+      </p>
     </div>
   );
 }

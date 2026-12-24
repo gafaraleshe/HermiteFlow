@@ -26,6 +26,7 @@ import {
   Users,
   CalendarCheck,
   Plug,
+  Repeat,
   Settings,
   CreditCard,
   LogOut,
@@ -45,6 +46,7 @@ const menuItems = [
   { icon: LayoutDashboard, label: "Dashboard", path: "/dashboard" },
   { icon: CalendarCheck, label: "Bookings", path: "/bookings" },
   { icon: FileText, label: "Invoices", path: "/invoices" },
+  { icon: Repeat, label: "Repeating", path: "/invoices/repeating" },
   { icon: Users, label: "Clients", path: "/clients" },
   { icon: Plug, label: "Integrations", path: "/settings/integrations" },
   { icon: CreditCard, label: "Billing", path: "/settings/billing" },
@@ -53,7 +55,9 @@ const menuItems = [
 /** /invoices/123 belongs to Invoices, but /settings/billing is not Settings. */
 const isActivePath = (location: string, path: string) =>
   location === path ||
-  (path !== "/settings" && location.startsWith(`${path}/`));
+  (path !== "/settings" &&
+    location !== "/invoices/repeating" &&
+    location.startsWith(`${path}/`));
 const SIDEBAR_WIDTH_KEY = "sidebar-width";
 const DEFAULT_WIDTH = 260;
 const MIN_WIDTH = 200;
@@ -71,6 +75,10 @@ export default function DashboardLayout({
   const { loading, user, session, error, refresh, logout } = useAuth({
     redirectOnUnauthenticated: true,
   });
+  useEffect(() => {
+    // Lets /i/<token> tell the seller from the client: see PublicInvoice.tsx.
+    if (user) localStorage.setItem("hermiteflow:member", "1");
+  }, [user]);
   useEffect(() => {
     localStorage.setItem(SIDEBAR_WIDTH_KEY, sidebarWidth.toString());
   }, [sidebarWidth]);

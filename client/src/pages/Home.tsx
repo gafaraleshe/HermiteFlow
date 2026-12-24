@@ -1,233 +1,272 @@
-import { trpc } from "@/lib/trpc";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
-import {
-  PoundSterling,
-  FileText,
-  Users,
-  AlertTriangle,
-  Plus,
-  ArrowRight,
-} from "lucide-react";
+import { useEffect } from "react";
 import { useLocation } from "wouter";
+import { ArrowRight, Check, Plus } from "lucide-react";
+import { InvoiceStatus } from "@/components/InvoiceStatus";
+import { MonthlyChart } from "@/components/MonthlyChart";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
+import { dueLabel, money } from "@/lib/format";
+import { trpc } from "@/lib/trpc";
+import { cn } from "@/lib/utils";
 
-function formatCurrency(value: number): string {
-  return new Intl.NumberFormat("en-GB", {
-    style: "currency",
-    currency: "GBP",
-  }).format(value);
-}
-
-function formatDate(date: Date | string): string {
-  return new Intl.DateTimeFormat("en-GB", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  }).format(new Date(date));
-}
-
-const statusColors: Record<string, string> = {
-  draft: "bg-gray-100 text-gray-700",
-  sent: "bg-blue-100 text-blue-700",
-  paid: "bg-emerald-100 text-emerald-700",
-  overdue: "bg-red-100 text-red-700",
-};
+const AGING = [
+  ["notDue", "Not due yet"],
+  ["late30", "1 to 30 days late"],
+  ["late60", "31 to 60 days late"],
+  ["lateOver60", "Over 60 days late"],
+] as const;
 
 export default function Home() {
   const [, setLocation] = useLocation();
-  const { data: stats, isLoading: statsLoading } =
-    trpc.dashboard.stats.useQuery();
-  const { data: recentInvoices, isLoading: invoicesLoading } =
-    trpc.dashboard.recentInvoices.useQuery();
+  const utils = trpc.useUtils();
+  const { data: s, error } = trpc.dashboard.stats.useQuery();
+  const { data: recent } = trpc.dashboard.recentInvoices.useQuery();
+  const { data: settings } = trpc.organization.settings.useQuery();
+
+  // Have the form's data ready, so "New invoice" opens at once.
+  useEffect(() => {
+    utils.clients.list.prefetch({ limit: 100, offset: 0 });
+  }, [utils]);
+
+  if (error)
+    return (
+      <p role="alert" className="py-12 text-center text-muted-foreground">
+        We couldn&apos;t load your dashboard. Refresh the page to try again.
+      </p>
+    );
+  if (!s)
+    return (
+      <div className="space-y-6">
+        <Skeleton className="h-9 w-48" />
+        <Skeleton className="h-28 w-full" />
+        <Skeleton className="h-72 w-full" />
+      </div>
+    );
+
+  const fmt = (v: number) => money(v, s.currency);
+  const late = s.aging.late30 + s.aging.late60 + s.aging.lateOver60;
+  const steps = [
+    {
+      done: Boolean(settings?.paymentDetails || settings?.paymentLinkUrl),
+      label: "Say how clients should pay you",
+      to: "/settings",
+    },
+    { done: s.clientCount > 0, label: "Add a client", to: "/clients/new" },
+    {
+      done: s.invoiceCount > s.draftCount,
+      label: "Send your first invoice",
+      to: s.draftCount ? "/invoices" : "/invoices/new",
+    },
+  ];
+  const settingUp = settings && steps.some(step => !step.done);
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
+    <div className="space-y-6 motion-safe:animate-[page-in_.35s_ease-out_both]">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Dashboard</h1>
-          <p className="text-muted-foreground text-sm mt-1">
-            What you've been paid, and what you're owed
-          </p>
-        </div>
-        <Button onClick={() => setLocation("/invoices/new")} size="sm">
-          <Plus className="h-4 w-4 mr-1.5" />
+        <h1 className="text-2xl font-bold tracking-tight">Dashboard</h1>
+        <Button onClick={() => setLocation("/invoices/new")}>
+          <Plus className="mr-1.5 h-4 w-4" />
           New invoice
         </Button>
       </div>
 
-      {/* Stats Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      {settingUp && (
         <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">
-              Total Revenue
-            </CardTitle>
-            <PoundSterling className="h-4 w-4 text-emerald-500" />
+          <CardHeader>
+            <CardTitle className="text-base">Get set up</CardTitle>
           </CardHeader>
           <CardContent>
-            {statsLoading ? (
-              <Skeleton className="h-8 w-32" />
-            ) : (
-              <div className="text-2xl font-bold">
-                {formatCurrency(stats?.totalRevenue ?? 0)}
-              </div>
-            )}
+            <ol className="grid gap-2 md:grid-cols-3">
+              {steps.map(step => (
+                <li key={step.label}>
+                  <button
+                    type="button"
+                    disabled={step.done}
+                    onClick={() => setLocation(step.to)}
+                    className="flex w-full items-center gap-3 rounded-md border px-4 py-3 text-left text-sm transition-colors enabled:hover:bg-muted/60 disabled:text-muted-foreground"
+                  >
+                    <span
+                      className={cn(
+                        "grid h-5 w-5 shrink-0 place-items-center rounded-full border",
+                        step.done &&
+                          "border-primary bg-primary text-primary-foreground"
+                      )}
+                    >
+                      {step.done && <Check className="h-3 w-3" />}
+                    </span>
+                    {step.label}
+                    {step.done && <span className="sr-only">, done</span>}
+                  </button>
+                </li>
+              ))}
+            </ol>
           </CardContent>
         </Card>
+      )}
 
+      <Card className="py-0">
+        <dl className="grid grid-cols-2 lg:grid-cols-4 [&>div]:border-border [&>div]:p-5 max-lg:[&>div:nth-child(n+3)]:border-t [&>div:nth-child(even)]:border-l lg:[&>div:nth-child(3)]:border-l">
+          <Figure label="Owed to you" value={fmt(s.outstanding)}>
+            {s.otherCurrencies
+              .map(c => `+ ${money(c.outstanding, c.currency)}`)
+              .join(", ")}
+          </Figure>
+          <Figure label="Late" value={fmt(late)} alert={late > 0}>
+            {s.overdueCount > 0 &&
+              `${s.overdueCount} ${s.overdueCount === 1 ? "invoice" : "invoices"}`}
+          </Figure>
+          <Figure
+            label="Received this month"
+            value={fmt(s.monthly[s.monthly.length - 1].amount)}
+          >
+            {s.totalRevenue > 0 && `${fmt(s.totalRevenue)} in all`}
+          </Figure>
+          <Figure
+            label="Usual time to pay"
+            value={
+              s.daysToPay === null
+                ? "Not yet known"
+                : `${s.daysToPay} ${s.daysToPay === 1 ? "day" : "days"}`
+            }
+          />
+        </dl>
+      </Card>
+
+      <div className="grid gap-6 lg:grid-cols-[1.7fr_1fr]">
         <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">
-              Outstanding
+          <CardHeader>
+            <CardTitle className="text-base">
+              Money received, last 12 months
             </CardTitle>
-            <PoundSterling className="h-4 w-4 text-amber-500" />
           </CardHeader>
           <CardContent>
-            {statsLoading ? (
-              <Skeleton className="h-8 w-32" />
-            ) : (
-              <div className="text-2xl font-bold text-amber-600">
-                {formatCurrency(stats?.outstanding ?? 0)}
-              </div>
-            )}
+            <MonthlyChart data={s.monthly} currency={s.currency} />
           </CardContent>
         </Card>
-
         <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">
-              Invoices
-            </CardTitle>
-            <FileText className="h-4 w-4 text-blue-500" />
+          <CardHeader>
+            <CardTitle className="text-base">What you&apos;re owed</CardTitle>
           </CardHeader>
           <CardContent>
-            {statsLoading ? (
-              <Skeleton className="h-8 w-16" />
-            ) : (
-              <div className="text-2xl font-bold">
-                {stats?.invoiceCount ?? 0}
-              </div>
-            )}
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">
-              Overdue
-            </CardTitle>
-            <AlertTriangle className="h-4 w-4 text-red-500" />
-          </CardHeader>
-          <CardContent>
-            {statsLoading ? (
-              <Skeleton className="h-8 w-16" />
-            ) : (
-              <div className="text-2xl font-bold text-red-600">
-                {stats?.overdueCount ?? 0}
-              </div>
-            )}
+            <ul className="space-y-4">
+              {AGING.map(([key, label]) => (
+                <li key={key}>
+                  <div className="flex justify-between gap-3 text-sm">
+                    <span>{label}</span>
+                    <span className="tabular-nums">{fmt(s.aging[key])}</span>
+                  </div>
+                  <div className="mt-1.5 h-1.5 bg-muted" aria-hidden="true">
+                    <div
+                      className={cn(
+                        "h-full origin-left transition-transform duration-700 ease-out",
+                        key === "notDue" ? "bg-primary" : "bg-destructive"
+                      )}
+                      style={{
+                        transform: `scaleX(${s.outstanding ? s.aging[key] / s.outstanding : 0})`,
+                      }}
+                    />
+                  </div>
+                </li>
+              ))}
+            </ul>
           </CardContent>
         </Card>
       </div>
 
-      {/* Recent Invoices */}
       <Card>
         <CardHeader className="flex flex-row items-center justify-between">
-          <CardTitle className="text-base font-semibold">
-            Recent Invoices
-          </CardTitle>
+          <CardTitle className="text-base">Latest invoices</CardTitle>
           <Button
             variant="ghost"
             size="sm"
             onClick={() => setLocation("/invoices")}
-            className="text-primary"
           >
-            View all
-            <ArrowRight className="h-4 w-4 ml-1" />
+            See all
+            <ArrowRight className="ml-1 h-4 w-4" />
           </Button>
         </CardHeader>
         <CardContent>
-          {invoicesLoading ? (
-            <div className="space-y-3">
-              {[1, 2, 3].map(i => (
-                <Skeleton key={i} className="h-12 w-full" />
-              ))}
-            </div>
-          ) : !recentInvoices || recentInvoices.length === 0 ? (
-            <div className="text-center py-8 text-muted-foreground">
-              <FileText className="h-8 w-8 mx-auto mb-2 opacity-50" />
-              <p className="text-sm">No invoices yet</p>
-              <Button
-                variant="outline"
-                size="sm"
-                className="mt-3"
-                onClick={() => setLocation("/invoices/new")}
-              >
-                Create your first invoice
-              </Button>
-            </div>
+          {recent?.length === 0 ? (
+            <p className="py-6 text-center text-sm text-muted-foreground">
+              Your invoices will appear here.
+            </p>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full">
-                <thead>
-                  <tr className="border-b">
-                    <th className="text-left text-xs font-medium text-muted-foreground uppercase tracking-wider py-3 px-2">
-                      Invoice
-                    </th>
-                    <th className="text-left text-xs font-medium text-muted-foreground uppercase tracking-wider py-3 px-2">
-                      Client
-                    </th>
-                    <th className="text-right text-xs font-medium text-muted-foreground uppercase tracking-wider py-3 px-2">
-                      Total
-                    </th>
-                    <th className="text-center text-xs font-medium text-muted-foreground uppercase tracking-wider py-3 px-2">
-                      Status
-                    </th>
-                    <th className="text-right text-xs font-medium text-muted-foreground uppercase tracking-wider py-3 px-2">
-                      Due Date
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {recentInvoices.map(inv => (
-                    <tr
-                      key={inv.id}
-                      className="border-b last:border-0 hover:bg-muted/50 cursor-pointer transition-colors"
-                      onClick={() => setLocation(`/invoices/${inv.id}`)}
-                    >
-                      <td className="py-3 px-2">
-                        <span className="font-mono text-sm font-medium">
-                          {inv.number}
-                        </span>
-                      </td>
-                      <td className="py-3 px-2 text-sm">
-                        {inv.clientName || "—"}
-                      </td>
-                      <td className="py-3 px-2 text-sm font-mono font-semibold text-right">
-                        {formatCurrency(Number(inv.total))}
-                      </td>
-                      <td className="py-3 px-2 text-center">
-                        <Badge
-                          variant="secondary"
-                          className={`${statusColors[inv.status] || ""} text-xs capitalize`}
-                        >
-                          {inv.status}
-                        </Badge>
-                      </td>
-                      <td className="py-3 px-2 text-sm text-muted-foreground text-right">
-                        {formatDate(inv.dueDate)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <ul className="divide-y">
+              {recent?.map(inv => (
+                <li key={inv.id}>
+                  <a
+                    href={`/invoices/${inv.id}`}
+                    onClick={e => {
+                      if (e.metaKey || e.ctrlKey) return;
+                      e.preventDefault();
+                      setLocation(`/invoices/${inv.id}`);
+                    }}
+                    onPointerEnter={() =>
+                      utils.invoice.getById.prefetch(
+                        { id: inv.id },
+                        { staleTime: 30_000 }
+                      )
+                    }
+                    className="-mx-2 grid grid-cols-[1fr_auto] items-center gap-x-4 rounded-md px-2 py-3 transition-colors hover:bg-muted/50 sm:grid-cols-[1.4fr_1fr_1fr_auto]"
+                  >
+                    <span className="min-w-0">
+                      <span className="block truncate text-sm font-medium">
+                        {inv.clientName}
+                      </span>
+                      <span className="font-mono text-xs text-muted-foreground">
+                        {inv.number}
+                      </span>
+                    </span>
+                    <InvoiceStatus
+                      status={inv.status}
+                      partPaid={Number(inv.amountPaid) > 0}
+                      className="max-sm:order-3"
+                    />
+                    <span className="text-xs text-muted-foreground max-sm:order-4 max-sm:text-right">
+                      {inv.status === "sent" || inv.status === "overdue"
+                        ? dueLabel(inv.dueDate)
+                        : ""}
+                    </span>
+                    <span className="text-right font-mono text-sm font-semibold tabular-nums">
+                      {money(inv.total, inv.currency)}
+                    </span>
+                  </a>
+                </li>
+              ))}
+            </ul>
           )}
         </CardContent>
       </Card>
+    </div>
+  );
+}
+
+function Figure({
+  label,
+  value,
+  alert,
+  children,
+}: {
+  label: string;
+  value: string;
+  alert?: boolean;
+  children?: React.ReactNode;
+}) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-sm text-muted-foreground">{label}</dt>
+      <dd
+        className={cn(
+          "mt-1.5 truncate text-xl font-bold tracking-tight tabular-nums sm:text-2xl",
+          alert && "text-red-700 dark:text-red-400"
+        )}
+      >
+        {value}
+      </dd>
+      {children && (
+        <dd className="mt-1 text-xs text-muted-foreground">{children}</dd>
+      )}
     </div>
   );
 }

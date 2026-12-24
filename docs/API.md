@@ -62,15 +62,19 @@ GET    /v1/invoices                List (?status=&client_id=&page=&limit=)
 POST   /v1/invoices                Create (with line items; totals auto-computed)
 GET    /v1/invoices/{id}           Retrieve (includes line items + totals)
 PATCH  /v1/invoices/{id}           Update / change status (paid invoices are locked)
-DELETE /v1/invoices/{id}           Delete (draft only)
+DELETE /v1/invoices/{id}           Delete (draft only; set status "void" once sent)
 POST   /v1/invoices/{id}/send      Email to the client
+POST   /v1/invoices/{id}/payments  Record money received { amount, paid_on, method, reference }
+POST   /v1/invoices/{id}/duplicate Copy to a new draft
 POST   /v1/invoices/{id}/pdf       Generate the rendered PDF (returns its path)
 GET    /v1/invoices/{id}/pdf       Download the PDF
 ```
 
 > Request bodies accept snake_case (`client_id`, `due_date`, `tax_rate`,
 > `line_items[].unit_price`) with ISO dates; responses use the app's camelCase
-> field names. `PATCH` applies field updates and, if `status` is present,
+> field names. Invoices also accept `currency`, `reference`, `discount_type`
+> (`percent` or `amount`), `discount_value`, `reminders_enabled`, and `tax_rate`
+> per line. `PATCH` applies field updates and, if `status` is present,
 > transitions the invoice.
 
 ### Meta
@@ -81,8 +85,6 @@ GET    /v1/openapi.json            Machine-readable spec (no key required)
 
 ### Not yet implemented (design — later phases)
 ```
-POST   /v1/invoices/{id}/pay-link  Create a Stripe payment link
-POST   /v1/invoices/{id}/mark-paid Manually mark paid (records a payment)
 GET    /v1/payments                List payments
 GET    /v1/payments/{id}           Retrieve a payment
 ```

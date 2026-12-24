@@ -298,3 +298,85 @@
     }
   }
 }
+
+/* Entrances used by the app. Callers add motion-safe:, so they are skipped for
+   people who ask for less movement. */
+@keyframes page-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+@keyframes bar-grow {
+  from {
+    transform: scaleY(0);
+  }
+}
+
+/* Home page. Movement here is transform and opacity only, driven by the
+   browser's own scroll timeline where it has one, so it never blocks scrolling. */
+.mkt-hero::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background-image:
+    linear-gradient(var(--mkt-hairline) 1px, transparent 1px),
+    linear-gradient(90deg, var(--mkt-hairline) 1px, transparent 1px);
+  background-size: 64px 64px;
+  mask-image: linear-gradient(to bottom, #000, transparent 70%);
+  opacity: 0.45;
+}
+.mkt-journey::before,
+.mkt-journey::after {
+  content: "";
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 6px;
+  width: 1px;
+  background: var(--mkt-hairline-strong);
+}
+.mkt-journey::after {
+  background: var(--accent);
+  transform-origin: top;
+}
+.mkt-journey-dot {
+  position: absolute;
+  left: 0;
+  top: 5px;
+  z-index: 1;
+  width: 13px;
+  height: 13px;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  background: var(--accent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: view()) {
+    .mkt-journey {
+      view-timeline: --journey block;
+    }
+    .mkt-journey::after {
+      animation: journey-line linear both;
+      animation-timeline: --journey;
+      animation-range: entry 60% exit 10%;
+    }
+    .mkt-journey li {
+      animation: journey-step linear both;
+      animation-timeline: view();
+      animation-range: entry 10% entry 90%;
+    }
+  }
+}
+@keyframes journey-line {
+  from {
+    transform: scaleY(0);
+  }
+}
+@keyframes journey-step {
+  from {
+    opacity: 0.25;
+    transform: translateY(16px);
+  }
+}

@@ -4,7 +4,7 @@ import { Container, MButton } from "@/marketing/primitives";
 const rules = [
   {
     title: "Only claim what works",
-    body: "If a feature isn't finished, this site doesn't sell it. When online payments arrive, you'll read about them then.",
+    body: "If a feature isn't finished, this site doesn't sell it. The invoice on the home page is the real one, not a picture.",
   },
   {
     title: "Your money goes to you",

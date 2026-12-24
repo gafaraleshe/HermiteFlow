@@ -1,19 +1,12 @@
 import { trpc } from "@/lib/trpc";
+import { InvoiceStatus } from "@/components/InvoiceStatus";
+import { money } from "@/lib/format";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ArrowLeft, Edit, Trash2, FileText } from "lucide-react";
 import { useLocation, useParams } from "wouter";
 import { toast } from "sonner";
-
-function formatCurrency(value: number | string): string {
-  const num = typeof value === "string" ? parseFloat(value) : value;
-  return new Intl.NumberFormat("en-GB", {
-    style: "currency",
-    currency: "GBP",
-  }).format(num);
-}
 
 function formatDate(date: Date | string): string {
   return new Intl.DateTimeFormat("en-GB", {
@@ -22,13 +15,6 @@ function formatDate(date: Date | string): string {
     year: "numeric",
   }).format(new Date(date));
 }
-
-const statusColors: Record<string, string> = {
-  draft: "bg-gray-100 text-gray-700",
-  sent: "bg-blue-100 text-blue-700",
-  paid: "bg-emerald-100 text-emerald-700",
-  overdue: "bg-red-100 text-red-700",
-};
 
 export default function ClientDetailPage() {
   const params = useParams<{ id: string }>();
@@ -181,10 +167,10 @@ export default function ClientDetailPage() {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => setLocation("/invoices/new")}
+              onClick={() => setLocation(`/invoices/new?client=${client.id}`)}
             >
               <FileText className="h-4 w-4 mr-1.5" />
-              New Invoice
+              New invoice
             </Button>
           </CardHeader>
           <CardContent>
@@ -222,15 +208,13 @@ export default function ClientDetailPage() {
                         {inv.number}
                       </td>
                       <td className="py-3 px-2 text-sm font-mono text-right">
-                        {formatCurrency(inv.total)}
+                        {money(inv.total, inv.currency)}
                       </td>
                       <td className="py-3 px-2 text-center">
-                        <Badge
-                          variant="secondary"
-                          className={`${statusColors[inv.status]} text-xs capitalize`}
-                        >
-                          {inv.status}
-                        </Badge>
+                        <InvoiceStatus
+                          status={inv.status}
+                          partPaid={Number(inv.amountPaid) > 0}
+                        />
                       </td>
                       <td className="py-3 px-2 text-sm text-muted-foreground text-right">
                         {formatDate(inv.dueDate)}

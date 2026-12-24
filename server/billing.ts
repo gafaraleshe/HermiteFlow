@@ -9,6 +9,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import express, { Router } from "express";
 import type { BillingInterval } from "../shared/plans";
+import { appUrl } from "./appUrl";
 import { applySubscription, type SubscriptionUpdate } from "./db";
 
 const env = (k: string) => process.env[k]?.trim() || "";
@@ -22,8 +23,6 @@ export function billingEnabled(): boolean {
   ].every(k => Boolean(env(k)));
 }
 
-const appUrl = () =>
-  (env("APP_URL") || "https://flow.hermitelabs.com").replace(/\/+$/, "");
 const polarBase = () =>
   env("POLAR_SERVER") === "sandbox"
     ? "https://sandbox-api.polar.sh"

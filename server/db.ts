@@ -8,30 +8,59 @@
  * Money is stored as Postgres numeric (strings); we convert to Number only for
  * arithmetic to avoid float drift.
  */
-import { and, asc, desc, eq, gte, ilike, isNull, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gte,
+  ilike,
+  inArray,
+  isNull,
+  lte,
+  ne,
+  or,
+  sql,
+} from "drizzle-orm";
 import { createHash, randomBytes } from "node:crypto";
+import {
+  balanceDue,
+  invoiceTotals,
+  issuedStatus,
+  nextRunDate,
+  type DiscountType,
+} from "../shared/invoiceMath";
 import { db } from "./db/client";
 import {
   apiKeys,
   bookings,
   clients,
+  invoiceEvents,
   invoices,
   lineItems,
   memberships,
   organizations,
+  payments,
+  recurringInvoices,
   subscriptions,
   users,
   type InsertClient,
-  type InsertInvoice,
+  type InvoiceTemplate,
+  type Organization,
 } from "./db/schema";
 
 /* ── pure helpers (unit-tested) ─────────────────────────────────────────── */
 
 export function calculateVat(subtotal: number, vatRate: number = 20) {
-  const vatAmount = Number(((subtotal * vatRate) / 100).toFixed(2));
-  const total = Number((subtotal + vatAmount).toFixed(2));
-  return { subtotal, vatRate, vatAmount, total };
+  const t = invoiceTotals([{ quantity: 1, unitPrice: subtotal }], {
+    taxRate: vatRate,
+  });
+  return { subtotal, vatRate, vatAmount: t.taxAmount, total: t.total };
 }
+
+const isoDay = (d: Date = new Date()) => d.toISOString().slice(0, 10);
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /** A short, safe reason for a database failure: never SQL, hosts or secrets. */
 export function describeDbError(e: unknown): string {
@@ -165,14 +194,23 @@ export async function getOrganization(orgId: string) {
 
 export async function updateOrganization(
   orgId: string,
-  data: {
-    name?: string;
-    billingEmail?: string | null;
-    address?: string | null;
-    vatNumber?: string | null;
-    paymentDetails?: string | null;
-    defaultVatRate?: number;
-  }
+  data: Partial<
+    Pick<
+      Organization,
+      | "name"
+      | "billingEmail"
+      | "address"
+      | "vatNumber"
+      | "paymentDetails"
+      | "paymentLinkUrl"
+      | "defaultNotes"
+      | "defaultCurrency"
+      | "invoicePrefix"
+      | "logoUrl"
+      | "autoReminders"
+      | "reminderDays"
+    >
+  > & { defaultVatRate?: number }
 ) {
   const { defaultVatRate, ...rest } = data;
   const [org] = await db
@@ -394,36 +432,91 @@ export async function deleteClient(id: string, orgId: string) {
 
 /* ── invoices ───────────────────────────────────────────────────────────── */
 
-type InvoiceInput = {
+export type InvoiceInput = {
   clientId: string;
   issueDate: string; // YYYY-MM-DD
   dueDate: string; // YYYY-MM-DD
   vatRate: number;
   currency?: string;
+  reference?: string | null;
+  discountType?: DiscountType | null;
+  discountValue?: number;
+  remindersEnabled?: boolean;
   notes?: string | null;
 };
-type LineItemInput = {
+export type LineItemInput = {
   description: string;
   quantity: number;
   unitPrice: number;
+  taxRate?: number | null;
   sortOrder?: number;
 };
 
-function priceLineItems(items: LineItemInput[]) {
-  let subtotal = 0;
-  const processed = items.map((item, idx) => {
-    const amount = Number((item.quantity * item.unitPrice).toFixed(2));
-    subtotal += amount;
-    return {
+/** The figures and rows to store for these lines. */
+function priceInvoice(
+  items: LineItemInput[],
+  p: {
+    vatRate: number;
+    discountType?: DiscountType | null;
+    discountValue?: number;
+  }
+) {
+  const t = invoiceTotals(items, {
+    taxRate: p.vatRate,
+    discountType: p.discountType,
+    discountValue: p.discountValue,
+  });
+  return {
+    money: {
+      subtotal: String(t.subtotal),
+      discountType: p.discountType ?? null,
+      discountValue: String(p.discountType ? (p.discountValue ?? 0) : 0),
+      discountAmount: String(t.discountAmount),
+      taxRate: String(p.vatRate),
+      taxAmount: String(t.taxAmount),
+      total: String(t.total),
+    },
+    rows: items.map((item, i) => ({
       description: item.description,
       quantity: String(item.quantity),
       unitPrice: String(item.unitPrice),
-      amount: String(amount),
-      sortOrder: item.sortOrder ?? idx,
-    };
-  });
-  return { subtotal: Number(subtotal.toFixed(2)), processed };
+      taxRate: item.taxRate == null ? null : String(item.taxRate),
+      amount: String(t.lineAmounts[i]),
+      sortOrder: item.sortOrder ?? i,
+    })),
+  };
 }
+
+/* ── activity log ───────────────────────────────────────────────────────── */
+
+export type InvoiceEventType =
+  | "created"
+  | "sent"
+  | "marked_sent"
+  | "viewed"
+  | "reminder"
+  | "payment"
+  | "payment_removed"
+  | "voided";
+
+async function logEvent(
+  tx: Tx | typeof db,
+  orgId: string,
+  invoiceId: string,
+  type: InvoiceEventType,
+  detail?: string | null
+) {
+  await tx
+    .insert(invoiceEvents)
+    .values({ organizationId: orgId, invoiceId, type, detail: detail ?? null });
+}
+
+export const logInvoiceEvent = (
+  orgId: string,
+  invoiceId: string,
+  type: InvoiceEventType,
+  detail?: string | null
+) => logEvent(db, orgId, invoiceId, type, detail);
 
 const matchesInvoice = (search: string) =>
   or(
@@ -459,12 +552,13 @@ export async function getInvoices(
     .from(invoices)
     .leftJoin(clients, eq(invoices.clientId, clients.id))
     .where(and(...conditions))
-    .orderBy(desc(invoices.createdAt))
+    .orderBy(desc(invoices.createdAt), desc(invoices.id))
     .limit(opts?.limit ?? 50)
     .offset(opts?.offset ?? 0);
 
   return rows.map(r => ({
     ...r.invoice,
+    balance: balanceDue(r.invoice.total, r.invoice.amountPaid),
     clientName: r.clientName,
     clientEmail: r.clientEmail,
     clientCompany: r.clientCompany,
@@ -491,7 +585,7 @@ export async function getInvoiceCount(
   return row?.count ?? 0;
 }
 
-export async function getInvoiceById(id: string, orgId: string) {
+async function loadInvoice(where: ReturnType<typeof and>) {
   const [row] = await db
     .select({
       invoice: invoices,
@@ -506,41 +600,148 @@ export async function getInvoiceById(id: string, orgId: string) {
     })
     .from(invoices)
     .leftJoin(clients, eq(invoices.clientId, clients.id))
-    .where(and(eq(invoices.id, id), eq(invoices.organizationId, orgId)))
+    .where(where)
     .limit(1);
   if (!row) return undefined;
 
-  const items = await db
-    .select()
-    .from(lineItems)
-    .where(eq(lineItems.invoiceId, id))
-    .orderBy(asc(lineItems.sortOrder));
-
+  const { invoice, ...client } = row;
+  const [items, received] = await Promise.all([
+    db
+      .select()
+      .from(lineItems)
+      .where(eq(lineItems.invoiceId, invoice.id))
+      .orderBy(asc(lineItems.sortOrder)),
+    db
+      .select()
+      .from(payments)
+      .where(
+        and(
+          eq(payments.invoiceId, invoice.id),
+          eq(payments.status, "succeeded")
+        )
+      )
+      .orderBy(asc(payments.paidOn), asc(payments.createdAt)),
+  ]);
   return {
-    ...row.invoice,
-    clientName: row.clientName,
-    clientEmail: row.clientEmail,
-    clientCompany: row.clientCompany,
-    clientAddressLine1: row.clientAddressLine1,
-    clientAddressLine2: row.clientAddressLine2,
-    clientCity: row.clientCity,
-    clientPostcode: row.clientPostcode,
-    clientCountry: row.clientCountry,
+    ...invoice,
+    ...client,
+    balance: balanceDue(invoice.total, invoice.amountPaid),
     lineItems: items,
+    payments: received,
   };
 }
 
-async function nextInvoiceNumber(
-  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
-  orgId: string
-): Promise<string> {
+export type FullInvoice = NonNullable<Awaited<ReturnType<typeof loadInvoice>>>;
+
+export const getInvoiceById = (id: string, orgId: string) =>
+  loadInvoice(and(eq(invoices.id, id), eq(invoices.organizationId, orgId)));
+
+/** The invoice behind a client's link. Drafts have not been shared yet. */
+export const getInvoiceByToken = (token: string) =>
+  loadInvoice(
+    and(eq(invoices.publicToken, token), ne(invoices.status, "draft"))
+  );
+
+/** Count a client opening their link; logs only the first view. */
+export async function recordInvoiceView(token: string) {
+  const [row] = await db
+    .update(invoices)
+    .set({
+      viewCount: sql`${invoices.viewCount} + 1`,
+      viewedAt: sql`coalesce(${invoices.viewedAt}, now())`,
+    })
+    .where(and(eq(invoices.publicToken, token), ne(invoices.status, "draft")))
+    .returning({
+      id: invoices.id,
+      orgId: invoices.organizationId,
+      count: invoices.viewCount,
+    });
+  if (row?.count === 1) await logEvent(db, row.orgId, row.id, "viewed");
+}
+
+export async function getInvoiceEvents(id: string, orgId: string) {
+  return db
+    .select({
+      id: invoiceEvents.id,
+      type: invoiceEvents.type,
+      detail: invoiceEvents.detail,
+      createdAt: invoiceEvents.createdAt,
+    })
+    .from(invoiceEvents)
+    .where(
+      and(
+        eq(invoiceEvents.invoiceId, id),
+        eq(invoiceEvents.organizationId, orgId)
+      )
+    )
+    .orderBy(desc(invoiceEvents.createdAt))
+    .limit(50);
+}
+
+/** Things billed before, newest price first, for filling in new lines. */
+export async function getLineSuggestions(orgId: string) {
+  const rows = await db
+    .select({
+      description: lineItems.description,
+      unitPrice: lineItems.unitPrice,
+    })
+    .from(lineItems)
+    .innerJoin(invoices, eq(lineItems.invoiceId, invoices.id))
+    .where(eq(invoices.organizationId, orgId))
+    .orderBy(desc(invoices.createdAt))
+    .limit(300);
+  const seen = new Map<string, number>();
+  for (const row of rows)
+    if (!seen.has(row.description))
+      seen.set(row.description, Number(row.unitPrice));
+  return Array.from(seen, ([description, unitPrice]) => ({
+    description,
+    unitPrice,
+  })).slice(0, 50);
+}
+
+async function nextInvoiceNumber(tx: Tx, orgId: string): Promise<string> {
   const [org] = await tx
     .update(organizations)
     .set({ invoiceSeq: sql`${organizations.invoiceSeq} + 1` })
     .where(eq(organizations.id, orgId))
-    .returning({ seq: organizations.invoiceSeq });
+    .returning({
+      seq: organizations.invoiceSeq,
+      prefix: organizations.invoicePrefix,
+    });
   const year = new Date().getFullYear();
-  return `INV-${year}-${String(org.seq).padStart(3, "0")}`;
+  return `${org.prefix}-${year}-${String(org.seq).padStart(3, "0")}`;
+}
+
+async function insertInvoice(
+  tx: Tx,
+  orgId: string,
+  data: InvoiceInput,
+  items: LineItemInput[]
+): Promise<string> {
+  const { money, rows } = priceInvoice(items, data);
+  const number = await nextInvoiceNumber(tx, orgId);
+  const [inv] = await tx
+    .insert(invoices)
+    .values({
+      organizationId: orgId,
+      clientId: data.clientId,
+      number,
+      currency: data.currency ?? "GBP",
+      issueDate: data.issueDate,
+      dueDate: data.dueDate,
+      reference: data.reference ?? null,
+      remindersEnabled: data.remindersEnabled ?? true,
+      notes: data.notes ?? null,
+      ...money,
+    })
+    .returning({ id: invoices.id });
+  if (rows.length)
+    await tx
+      .insert(lineItems)
+      .values(rows.map(row => ({ ...row, invoiceId: inv.id })));
+  await logEvent(tx, orgId, inv.id, "created");
+  return inv.id;
 }
 
 export async function createInvoice(
@@ -548,36 +749,45 @@ export async function createInvoice(
   data: InvoiceInput,
   items: LineItemInput[]
 ) {
-  const { subtotal, processed } = priceLineItems(items);
-  const { vatRate, vatAmount, total } = calculateVat(subtotal, data.vatRate);
-
-  const id = await db.transaction(async tx => {
-    const number = await nextInvoiceNumber(tx, orgId);
-    const [inv] = await tx
-      .insert(invoices)
-      .values({
-        organizationId: orgId,
-        clientId: data.clientId,
-        number,
-        currency: data.currency ?? "GBP",
-        issueDate: data.issueDate,
-        dueDate: data.dueDate,
-        notes: data.notes ?? null,
-        subtotal: String(subtotal),
-        taxRate: String(vatRate),
-        taxAmount: String(vatAmount),
-        total: String(total),
-      } satisfies InsertInvoice)
-      .returning({ id: invoices.id });
-    if (processed.length) {
-      await tx
-        .insert(lineItems)
-        .values(processed.map(p => ({ ...p, invoiceId: inv.id })));
-    }
-    return inv.id;
-  });
-
+  const id = await db.transaction(tx => insertInvoice(tx, orgId, data, items));
   return getInvoiceById(id, orgId);
+}
+
+/**
+ * Bring an invoice's paid amount and status in line with its payments, total
+ * and due date. Call inside the transaction that changed any of them. Drafts
+ * and void invoices keep their status.
+ */
+async function recalculateInvoice(tx: Tx, id: string) {
+  const [[inv], [sum]] = [
+    await tx.select().from(invoices).where(eq(invoices.id, id)).for("update"),
+    await tx
+      .select({
+        paid: sql<string>`coalesce(sum(${payments.amount}), 0)`,
+        last: sql<string | null>`max(${payments.paidOn})`,
+      })
+      .from(payments)
+      .where(and(eq(payments.invoiceId, id), eq(payments.status, "succeeded"))),
+  ];
+  const paid = sum?.paid ?? "0";
+  const keep = inv.status === "draft" || inv.status === "void";
+  const status = keep
+    ? inv.status
+    : issuedStatus(inv.total, paid, inv.dueDate, isoDay());
+  await tx
+    .update(invoices)
+    .set({
+      amountPaid: paid,
+      status,
+      paidAt:
+        status === "paid"
+          ? sum?.last
+            ? new Date(sum.last)
+            : (inv.paidAt ?? new Date())
+          : null,
+      updatedAt: new Date(),
+    })
+    .where(eq(invoices.id, id));
 }
 
 export async function updateInvoice(
@@ -586,68 +796,96 @@ export async function updateInvoice(
   data: Partial<InvoiceInput>,
   items?: LineItemInput[]
 ) {
-  const patch: Record<string, unknown> = { updatedAt: new Date() };
-  if (data.clientId) patch.clientId = data.clientId;
-  if (data.issueDate) patch.issueDate = data.issueDate;
-  if (data.dueDate) patch.dueDate = data.dueDate;
-  if (data.notes !== undefined) patch.notes = data.notes;
+  const existing = await getInvoiceById(id, orgId);
+  if (!existing) return undefined;
 
-  // Totals depend on both the items and the rate, so changing either one has to
-  // reprice with the other's stored value.
-  if (items !== undefined || data.vatRate !== undefined) {
-    const existing = await getInvoiceById(id, orgId);
-    if (!existing) return undefined;
-    const { subtotal, processed } = priceLineItems(
-      items ??
-        existing.lineItems.map(li => ({
-          description: li.description,
-          quantity: Number(li.quantity),
-          unitPrice: Number(li.unitPrice),
-          sortOrder: li.sortOrder,
-        }))
-    );
-    const { vatRate, vatAmount, total } = calculateVat(
-      subtotal,
-      data.vatRate ?? Number(existing.taxRate)
-    );
-    await db.transaction(async tx => {
-      await tx.delete(lineItems).where(eq(lineItems.invoiceId, id));
-      if (processed.length) {
-        await tx
-          .insert(lineItems)
-          .values(processed.map(p => ({ ...p, invoiceId: id })));
-      }
-      await tx
-        .update(invoices)
-        .set({
-          ...patch,
-          subtotal: String(subtotal),
-          taxRate: String(vatRate),
-          taxAmount: String(vatAmount),
-          total: String(total),
-        })
-        .where(and(eq(invoices.id, id), eq(invoices.organizationId, orgId)));
-    });
-  } else {
-    await db
+  // Totals depend on the lines, the VAT rate and the discount together, so
+  // changing one reprices with the stored value of the others.
+  const { money, rows } = priceInvoice(
+    items ??
+      existing.lineItems.map(li => ({
+        description: li.description,
+        quantity: Number(li.quantity),
+        unitPrice: Number(li.unitPrice),
+        taxRate: li.taxRate == null ? null : Number(li.taxRate),
+        sortOrder: li.sortOrder,
+      })),
+    {
+      vatRate: data.vatRate ?? Number(existing.taxRate),
+      discountType:
+        data.discountType === undefined
+          ? existing.discountType
+          : data.discountType,
+      discountValue: data.discountValue ?? Number(existing.discountValue),
+    }
+  );
+  await db.transaction(async tx => {
+    await tx
       .update(invoices)
-      .set(patch)
+      .set({
+        ...money,
+        ...(data.clientId ? { clientId: data.clientId } : {}),
+        ...(data.issueDate ? { issueDate: data.issueDate } : {}),
+        ...(data.dueDate ? { dueDate: data.dueDate } : {}),
+        ...(data.currency ? { currency: data.currency } : {}),
+        ...(data.reference !== undefined ? { reference: data.reference } : {}),
+        ...(data.notes !== undefined ? { notes: data.notes } : {}),
+        ...(data.remindersEnabled !== undefined
+          ? { remindersEnabled: data.remindersEnabled }
+          : {}),
+        updatedAt: new Date(),
+      })
       .where(and(eq(invoices.id, id), eq(invoices.organizationId, orgId)));
-  }
+    if (items) {
+      await tx.delete(lineItems).where(eq(lineItems.invoiceId, id));
+      await tx
+        .insert(lineItems)
+        .values(rows.map(row => ({ ...row, invoiceId: id })));
+    }
+    await recalculateInvoice(tx, id);
+  });
   return getInvoiceById(id, orgId);
 }
 
-export async function updateInvoiceStatus(
+/** Issue a draft: from here on it is owed, and its number is used. */
+export async function markInvoiceSent(
   id: string,
   orgId: string,
-  status: "draft" | "sent" | "paid" | "overdue"
+  event?: { type: "sent" | "marked_sent"; detail?: string }
 ) {
-  const patch: Record<string, unknown> = { status, updatedAt: new Date() };
-  if (status === "sent") patch.sentAt = new Date();
-  if (status === "paid") patch.paidAt = new Date();
+  await db.transaction(async tx => {
+    const [row] = await tx
+      .update(invoices)
+      .set({ status: "sent", sentAt: new Date() })
+      .where(
+        and(
+          eq(invoices.id, id),
+          eq(invoices.organizationId, orgId),
+          eq(invoices.status, "draft")
+        )
+      )
+      .returning({ id: invoices.id });
+    if (row) await recalculateInvoice(tx, id);
+    if (event) await logEvent(tx, orgId, id, event.type, event.detail);
+  });
+}
+
+export async function voidInvoice(id: string, orgId: string) {
+  await db.transaction(async tx => {
+    await tx
+      .update(invoices)
+      .set({ status: "void", updatedAt: new Date() })
+      .where(and(eq(invoices.id, id), eq(invoices.organizationId, orgId)));
+    await logEvent(tx, orgId, id, "voided");
+  });
+  return getInvoiceById(id, orgId);
+}
+
+/** Take an unpaid invoice back to draft, so it can be corrected and resent. */
+export async function reopenInvoice(id: string, orgId: string) {
   await db
     .update(invoices)
-    .set(patch)
+    .set({ status: "draft", sentAt: null, updatedAt: new Date() })
     .where(and(eq(invoices.id, id), eq(invoices.organizationId, orgId)));
   return getInvoiceById(id, orgId);
 }
@@ -659,32 +897,482 @@ export async function deleteInvoice(id: string, orgId: string) {
   return { success: true };
 }
 
-/* ── dashboard & jobs ───────────────────────────────────────────────────── */
+/* ── payments ───────────────────────────────────────────────────────────── */
 
-export async function getDashboardStats(orgId: string) {
-  const [rev] = await db
+export class PaymentError extends Error {}
+
+/**
+ * Record money received. `amount` defaults to everything still owed. The
+ * invoice is locked first, so two people can't both record the last payment.
+ */
+export async function recordPayment(
+  invoiceId: string,
+  orgId: string,
+  p: {
+    amount?: number;
+    paidOn?: string;
+    method?: string;
+    reference?: string;
+  } = {}
+) {
+  await db.transaction(async tx => {
+    const [inv] = await tx
+      .select()
+      .from(invoices)
+      .where(
+        and(eq(invoices.id, invoiceId), eq(invoices.organizationId, orgId))
+      )
+      .for("update");
+    if (!inv) throw new PaymentError("Invoice not found");
+    if (inv.status === "void")
+      throw new PaymentError("A void invoice can't take payments.");
+    const owed = balanceDue(inv.total, inv.amountPaid);
+    const amount = p.amount ?? owed;
+    if (inv.status !== "draft" && owed === 0)
+      throw new PaymentError("This invoice is already paid in full.");
+    if (amount > owed)
+      throw new PaymentError(
+        `That's more than the ${owed.toFixed(2)} ${inv.currency} still owed.`
+      );
+    if (inv.status === "draft")
+      await tx
+        .update(invoices)
+        .set({ status: "sent", sentAt: new Date() })
+        .where(eq(invoices.id, inv.id));
+    if (amount > 0) {
+      await tx.insert(payments).values({
+        organizationId: orgId,
+        invoiceId,
+        provider: "manual",
+        amount: String(amount),
+        currency: inv.currency,
+        status: "succeeded",
+        paidOn: p.paidOn ?? isoDay(),
+        method: p.method ?? null,
+        reference: p.reference || null,
+      });
+      await logEvent(
+        tx,
+        orgId,
+        invoiceId,
+        "payment",
+        `${amount.toFixed(2)} ${inv.currency}`
+      );
+    }
+    await recalculateInvoice(tx, invoiceId);
+  });
+  return getInvoiceById(invoiceId, orgId);
+}
+
+/** Undo a payment entered by mistake. */
+export async function deletePayment(id: string, orgId: string) {
+  return db.transaction(async tx => {
+    const [row] = await tx
+      .delete(payments)
+      .where(
+        and(
+          eq(payments.id, id),
+          eq(payments.organizationId, orgId),
+          eq(payments.provider, "manual")
+        )
+      )
+      .returning();
+    if (!row) return null;
+    await logEvent(
+      tx,
+      orgId,
+      row.invoiceId,
+      "payment_removed",
+      `${row.amount} ${row.currency}`
+    );
+    await recalculateInvoice(tx, row.invoiceId);
+    return row;
+  });
+}
+
+/* ── recurring invoices ─────────────────────────────────────────────────── */
+
+export async function getRecurring(orgId: string) {
+  const rows = await db
+    .select({ recurring: recurringInvoices, clientName: clients.name })
+    .from(recurringInvoices)
+    .innerJoin(clients, eq(recurringInvoices.clientId, clients.id))
+    .where(eq(recurringInvoices.organizationId, orgId))
+    .orderBy(
+      desc(recurringInvoices.active),
+      asc(recurringInvoices.nextRunDate)
+    );
+  return rows.map(({ recurring: r, clientName }) => ({
+    id: r.id,
+    clientName,
+    frequency: r.frequency,
+    nextRunDate: r.nextRunDate,
+    endDate: r.endDate,
+    autoSend: r.autoSend,
+    active: r.active,
+    lastInvoiceId: r.lastInvoiceId,
+    lastError: r.lastError,
+    currency: r.template.currency,
+    summary: r.template.lineItems[0]?.description ?? "",
+    total: invoiceTotals(r.template.lineItems, {
+      taxRate: r.template.vatRate,
+      discountType: r.template.discountType,
+      discountValue: r.template.discountValue,
+    }).total,
+  }));
+}
+
+/** Everything about an invoice that should repeat. */
+export function toTemplate(inv: FullInvoice): InvoiceTemplate {
+  return {
+    currency: inv.currency,
+    vatRate: Number(inv.taxRate),
+    discountType: inv.discountType,
+    discountValue: Number(inv.discountValue),
+    reference: inv.reference,
+    notes: inv.notes,
+    dueDays: Math.max(
+      0,
+      Math.round((Date.parse(inv.dueDate) - Date.parse(inv.issueDate)) / 864e5)
+    ),
+    lineItems: inv.lineItems.map(li => ({
+      description: li.description,
+      quantity: Number(li.quantity),
+      unitPrice: Number(li.unitPrice),
+      taxRate: li.taxRate == null ? null : Number(li.taxRate),
+    })),
+  };
+}
+
+function fromTemplate(
+  clientId: string,
+  t: InvoiceTemplate,
+  issueDate: string
+): [InvoiceInput, LineItemInput[]] {
+  return [
+    {
+      clientId,
+      issueDate,
+      dueDate: isoDay(new Date(Date.parse(issueDate) + t.dueDays * 864e5)),
+      vatRate: t.vatRate,
+      currency: t.currency,
+      discountType: t.discountType,
+      discountValue: t.discountValue,
+      reference: t.reference,
+      notes: t.notes,
+    },
+    t.lineItems,
+  ];
+}
+
+/** A new draft with the same client, lines and terms, dated today. */
+export async function duplicateInvoice(inv: FullInvoice, orgId: string) {
+  return createInvoice(
+    orgId,
+    ...fromTemplate(inv.clientId, toTemplate(inv), isoDay())
+  );
+}
+
+export async function createRecurring(
+  inv: FullInvoice,
+  orgId: string,
+  p: {
+    frequency: "weekly" | "monthly" | "quarterly" | "yearly";
+    nextRunDate: string;
+    endDate?: string | null;
+    autoSend: boolean;
+  }
+) {
+  const [row] = await db
+    .insert(recurringInvoices)
+    .values({
+      organizationId: orgId,
+      clientId: inv.clientId,
+      frequency: p.frequency,
+      anchorDay: Number(p.nextRunDate.slice(8)),
+      nextRunDate: p.nextRunDate,
+      endDate: p.endDate ?? null,
+      autoSend: p.autoSend,
+      template: toTemplate(inv),
+    })
+    .returning({ id: recurringInvoices.id });
+  return row;
+}
+
+export async function updateRecurring(
+  id: string,
+  orgId: string,
+  p: {
+    active?: boolean;
+    autoSend?: boolean;
+    nextRunDate?: string;
+    endDate?: string | null;
+  }
+) {
+  const mine = and(
+    eq(recurringInvoices.id, id),
+    eq(recurringInvoices.organizationId, orgId)
+  );
+  const [row] = await db.select().from(recurringInvoices).where(mine).limit(1);
+  if (!row) return null;
+  // Resuming starts from the next date still to come. It must not raise every
+  // invoice missed during the pause.
+  let next = p.nextRunDate ?? row.nextRunDate;
+  if (p.active && !row.active && !p.nextRunDate)
+    while (next < isoDay())
+      next = nextRunDate(next, row.frequency, row.anchorDay);
+  await db
+    .update(recurringInvoices)
+    .set({
+      ...p,
+      nextRunDate: next,
+      ...(p.nextRunDate ? { anchorDay: Number(p.nextRunDate.slice(8)) } : {}),
+      lastError: null,
+      updatedAt: new Date(),
+    })
+    .where(mine);
+  return { id };
+}
+
+export async function deleteRecurring(id: string, orgId: string) {
+  await db
+    .delete(recurringInvoices)
+    .where(
+      and(
+        eq(recurringInvoices.id, id),
+        eq(recurringInvoices.organizationId, orgId)
+      )
+    );
+  return { success: true };
+}
+
+/** Repeating invoices due on or before `today`, across every organization. */
+export async function getDueRecurring(today: string, limit = 200) {
+  return db
+    .select()
+    .from(recurringInvoices)
+    .where(
+      and(
+        eq(recurringInvoices.active, true),
+        lte(recurringInvoices.nextRunDate, today)
+      )
+    )
+    .orderBy(asc(recurringInvoices.nextRunDate))
+    .limit(limit);
+}
+
+/**
+ * Raise the invoice a series is due and move the series on, in one transaction.
+ * The `nextRunDate` check means two overlapping runs can't both raise it.
+ * Returns the invoice id, or null if there was nothing left to do.
+ */
+export async function runRecurring(
+  r: typeof recurringInvoices.$inferSelect
+): Promise<string | null> {
+  return db.transaction(async tx => {
+    const next = nextRunDate(r.nextRunDate, r.frequency, r.anchorDay);
+    const finished = r.endDate !== null && r.nextRunDate > r.endDate;
+    const [claimed] = await tx
+      .update(recurringInvoices)
+      .set(
+        finished
+          ? { active: false, updatedAt: new Date() }
+          : {
+              nextRunDate: next,
+              active: r.endDate === null || next <= r.endDate,
+              lastError: null,
+              updatedAt: new Date(),
+            }
+      )
+      .where(
+        and(
+          eq(recurringInvoices.id, r.id),
+          eq(recurringInvoices.active, true),
+          eq(recurringInvoices.nextRunDate, r.nextRunDate)
+        )
+      )
+      .returning({ id: recurringInvoices.id });
+    if (!claimed || finished) return null;
+    const id = await insertInvoice(
+      tx,
+      r.organizationId,
+      ...fromTemplate(r.clientId, r.template, r.nextRunDate)
+    );
+    await tx
+      .update(recurringInvoices)
+      .set({ lastInvoiceId: id })
+      .where(eq(recurringInvoices.id, r.id));
+    return id;
+  });
+}
+
+export async function setRecurringError(id: string, message: string) {
+  await db
+    .update(recurringInvoices)
+    .set({ lastError: message })
+    .where(eq(recurringInvoices.id, id));
+}
+
+/* ── automatic reminders ────────────────────────────────────────────────── */
+
+/** Unpaid, sent invoices in organizations that switched reminders on. */
+export async function getRemindable(limit = 2000) {
+  return db
     .select({
-      totalPaid: sql<string>`coalesce(sum(case when ${invoices.status} = 'paid' then ${invoices.total} else 0 end), 0)`,
-      totalOutstanding: sql<string>`coalesce(sum(case when ${invoices.status} in ('sent','overdue') then ${invoices.total} else 0 end), 0)`,
-      overdueCount: sql<number>`coalesce(sum(case when ${invoices.status} = 'overdue' then 1 else 0 end), 0)::int`,
-      paidCount: sql<number>`coalesce(sum(case when ${invoices.status} = 'paid' then 1 else 0 end), 0)::int`,
-      invoiceCount: sql<number>`count(*)::int`,
+      id: invoices.id,
+      orgId: invoices.organizationId,
+      dueDate: invoices.dueDate,
+      sentAt: invoices.sentAt,
+      days: organizations.reminderDays,
     })
     .from(invoices)
-    .where(eq(invoices.organizationId, orgId));
+    .innerJoin(organizations, eq(invoices.organizationId, organizations.id))
+    .where(
+      and(
+        eq(organizations.autoReminders, true),
+        eq(invoices.remindersEnabled, true),
+        inArray(invoices.status, ["sent", "overdue"]),
+        // The settings allow reminders from 30 days before to 90 days after.
+        sql`${invoices.dueDate} between current_date - 95 and current_date + 31`
+      )
+    )
+    .orderBy(asc(invoices.dueDate))
+    .limit(limit);
+}
 
-  const [cl] = await db
-    .select({ count: sql<number>`count(*)::int` })
-    .from(clients)
-    .where(eq(clients.organizationId, orgId));
+/**
+ * Claim a reminder before sending it. False means it has been claimed already,
+ * so a repeated run can't email the client twice.
+ */
+export async function claimReminder(
+  orgId: string,
+  invoiceId: string,
+  key: string
+): Promise<boolean> {
+  const rows = await db
+    .insert(invoiceEvents)
+    .values({
+      organizationId: orgId,
+      invoiceId,
+      type: "reminder",
+      detail: "Sent automatically",
+      dedupeKey: key,
+    })
+    .onConflictDoNothing()
+    .returning({ id: invoiceEvents.id });
+  return rows.length > 0;
+}
 
+/** The email failed: drop the claim so tomorrow's run can try again. */
+export async function releaseReminder(invoiceId: string, key: string) {
+  await db
+    .delete(invoiceEvents)
+    .where(
+      and(
+        eq(invoiceEvents.invoiceId, invoiceId),
+        eq(invoiceEvents.dedupeKey, key)
+      )
+    );
+}
+
+/* ── dashboard & jobs ───────────────────────────────────────────────────── */
+
+/**
+ * Money figures are in the workspace's own currency: adding pounds to dollars
+ * gives a number that means nothing. Others are listed in `otherCurrencies`.
+ */
+export async function getDashboardStats(orgId: string) {
+  const org = await getOrganization(orgId);
+  const currency = org.defaultCurrency;
+  const owed = sql`(${invoices.total} - ${invoices.amountPaid})`;
+  const open = sql`${invoices.status} in ('sent', 'overdue')`;
+  const late = sql`(current_date - ${invoices.dueDate})`;
+  const sumOwed = (when: ReturnType<typeof sql>) =>
+    sql<string>`coalesce(sum(${owed}) filter (where ${open} and ${when}), 0)`;
+
+  const [byCurrency, [counts], months, [received], clientCount] =
+    await Promise.all([
+      db
+        .select({
+          currency: invoices.currency,
+          outstanding: sumOwed(sql`true`),
+          notDue: sumOwed(sql`${late} <= 0`),
+          late30: sumOwed(sql`${late} between 1 and 30`),
+          late60: sumOwed(sql`${late} between 31 and 60`),
+          lateOver60: sumOwed(sql`${late} > 60`),
+        })
+        .from(invoices)
+        .where(eq(invoices.organizationId, orgId))
+        .groupBy(invoices.currency),
+      db
+        .select({
+          draftCount: sql<number>`(count(*) filter (where ${invoices.status} = 'draft'))::int`,
+          overdueCount: sql<number>`(count(*) filter (where ${invoices.status} = 'overdue'))::int`,
+          paidCount: sql<number>`(count(*) filter (where ${invoices.status} = 'paid'))::int`,
+          invoiceCount: sql<number>`count(*)::int`,
+          daysToPay: sql<
+            number | null
+          >`round(avg(greatest(${invoices.paidAt}::date - ${invoices.sentAt}::date, 0)) filter (where ${invoices.status} = 'paid' and ${invoices.sentAt} is not null))::int`,
+        })
+        .from(invoices)
+        .where(eq(invoices.organizationId, orgId)),
+      db
+        .select({
+          month: sql<string>`to_char(${payments.paidOn}, 'YYYY-MM')`,
+          amount: sql<string>`sum(${payments.amount})`,
+        })
+        .from(payments)
+        .where(
+          and(
+            eq(payments.organizationId, orgId),
+            eq(payments.status, "succeeded"),
+            eq(payments.currency, currency),
+            sql`${payments.paidOn} >= date_trunc('month', current_date) - interval '11 months'`
+          )
+        )
+        .groupBy(sql`1`),
+      db
+        .select({ total: sql<string>`coalesce(sum(${payments.amount}), 0)` })
+        .from(payments)
+        .where(
+          and(
+            eq(payments.organizationId, orgId),
+            eq(payments.status, "succeeded"),
+            eq(payments.currency, currency)
+          )
+        ),
+      getClientCount(orgId),
+    ]);
+
+  const home = byCurrency.find(c => c.currency === currency);
+  const paidIn = new Map(months.map(m => [m.month, Number(m.amount)]));
+  const now = new Date();
   return {
-    totalRevenue: Number(rev?.totalPaid ?? 0),
-    outstanding: Number(rev?.totalOutstanding ?? 0),
-    overdueCount: Number(rev?.overdueCount ?? 0),
-    paidCount: Number(rev?.paidCount ?? 0),
-    clientCount: Number(cl?.count ?? 0),
-    invoiceCount: Number(rev?.invoiceCount ?? 0),
+    currency,
+    totalRevenue: Number(received?.total ?? 0),
+    outstanding: Number(home?.outstanding ?? 0),
+    aging: {
+      notDue: Number(home?.notDue ?? 0),
+      late30: Number(home?.late30 ?? 0),
+      late60: Number(home?.late60 ?? 0),
+      lateOver60: Number(home?.lateOver60 ?? 0),
+    },
+    otherCurrencies: byCurrency
+      .filter(c => c.currency !== currency && Number(c.outstanding) > 0)
+      .map(c => ({ currency: c.currency, outstanding: Number(c.outstanding) })),
+    // Twelve months, oldest first, including the ones with nothing in them.
+    monthly: Array.from({ length: 12 }, (_, i) => {
+      const month = isoDay(
+        new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 11 + i))
+      ).slice(0, 7);
+      return { month, amount: paidIn.get(month) ?? 0 };
+    }),
+    daysToPay: counts?.daysToPay ?? null,
+    draftCount: counts?.draftCount ?? 0,
+    overdueCount: counts?.overdueCount ?? 0,
+    paidCount: counts?.paidCount ?? 0,
+    invoiceCount: counts?.invoiceCount ?? 0,
+    clientCount,
   };
 }
 
@@ -704,8 +1392,6 @@ type BookingInput = {
   source?: string;
   metadata?: Record<string, unknown> | null;
 };
-
-const isoDay = (d: Date = new Date()) => d.toISOString().slice(0, 10);
 
 const matchesBooking = (search: string) => {
   const q = `%${search}%`;

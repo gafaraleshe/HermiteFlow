@@ -81,7 +81,7 @@ export const openapiSpec = {
             in: "query",
             schema: {
               type: "string",
-              enum: ["all", "draft", "sent", "paid", "overdue"],
+              enum: ["all", "draft", "sent", "paid", "overdue", "void"],
             },
           },
           {
@@ -112,7 +112,8 @@ export const openapiSpec = {
       },
       patch: {
         tags: ["Invoices"],
-        summary: "Update an invoice (not allowed once paid)",
+        summary:
+          "Update an invoice, or set `status` to sent, paid, draft or void (not editable once paid)",
         requestBody: jsonBody("InvoiceInput"),
         responses: {
           "200": jsonRef("Invoice"),
@@ -122,7 +123,7 @@ export const openapiSpec = {
       },
       delete: {
         tags: ["Invoices"],
-        summary: "Delete an invoice (not allowed once paid)",
+        summary: "Delete a draft. Void an invoice that has been sent instead",
         responses: {
           "200": jsonInline({
             type: "object",
@@ -166,6 +167,27 @@ export const openapiSpec = {
           }),
           "404": errRef(),
         },
+      },
+    },
+    "/invoices/{id}/payments": {
+      parameters: [idParam()],
+      post: {
+        tags: ["Invoices"],
+        summary: "Record money received, in part or in full",
+        requestBody: jsonBody("PaymentInput"),
+        responses: {
+          "201": jsonRef("Invoice"),
+          "400": errRef(),
+          "409": errRef(),
+        },
+      },
+    },
+    "/invoices/{id}/duplicate": {
+      parameters: [idParam()],
+      post: {
+        tags: ["Invoices"],
+        summary: "Create a new draft with the same client, lines and terms",
+        responses: { "201": jsonRef("Invoice"), "404": errRef() },
       },
     },
     "/invoices/{id}/pdf": {
@@ -290,6 +312,24 @@ export const openapiSpec = {
           description: { type: "string" },
           quantity: { type: "number" },
           unit_price: { type: "number" },
+          tax_rate: {
+            type: "number",
+            description:
+              "VAT % for this line, when it differs from the invoice",
+          },
+        },
+      },
+      PaymentInput: {
+        type: "object",
+        required: ["amount"],
+        properties: {
+          amount: { type: "number", minimum: 0.01 },
+          paid_on: { type: "string", format: "date" },
+          method: {
+            type: "string",
+            enum: ["bank_transfer", "card", "cash", "paypal", "other"],
+          },
+          reference: { type: "string" },
         },
       },
       InvoiceInput: {
@@ -307,6 +347,17 @@ export const openapiSpec = {
             type: "number",
             description: "VAT %. Defaults to the workspace's usual rate",
           },
+          currency: {
+            type: "string",
+            description: "Defaults to the workspace's currency",
+          },
+          reference: {
+            type: "string",
+            description: "The client's reference, such as a PO number",
+          },
+          discount_type: { type: "string", enum: ["percent", "amount"] },
+          discount_value: { type: "number" },
+          reminders_enabled: { type: "boolean", default: true },
           notes: { type: "string", nullable: true },
           line_items: {
             type: "array",
@@ -330,6 +381,9 @@ export const openapiSpec = {
           taxRate: { type: "string" },
           taxAmount: { type: "string" },
           total: { type: "string" },
+          discountAmount: { type: "string" },
+          amountPaid: { type: "string" },
+          balance: { type: "number", description: "Still owed" },
           createdAt: { type: "string", format: "date-time" },
         },
       },

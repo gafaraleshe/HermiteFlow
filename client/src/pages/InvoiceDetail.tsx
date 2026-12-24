@@ -1,119 +1,141 @@
-import { trpc } from "@/lib/trpc";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
-import { Separator } from "@/components/ui/separator";
+import { useState } from "react";
+import { useLocation, useParams } from "wouter";
 import {
   ArrowLeft,
+  Copy,
   Download,
+  ExternalLink,
+  Link2,
   Mail,
-  Edit,
+  MoreHorizontal,
+  Pencil,
+  Repeat,
   Trash2,
-  CheckCircle,
+  X,
 } from "lucide-react";
-import { useLocation, useParams } from "wouter";
 import { toast } from "sonner";
+import { InvoiceDocument } from "@/components/InvoiceDocument";
+import {
+  METHOD_LABEL,
+  PaymentDialog,
+  RepeatDialog,
+  SendDialog,
+} from "@/components/InvoiceDialogs";
+import { InvoiceStatus } from "@/components/InvoiceStatus";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Skeleton } from "@/components/ui/skeleton";
 import { downloadPdf } from "@/lib/download";
+import { dueLabel, money, shortDate } from "@/lib/format";
+import { trpc } from "@/lib/trpc";
 
-function formatMoney(value: number | string, currency: string): string {
-  const num = typeof value === "string" ? parseFloat(value) : value;
-  return new Intl.NumberFormat("en-GB", {
-    style: "currency",
-    currency,
-  }).format(num);
-}
-
-function formatDate(date: Date | string): string {
-  return new Intl.DateTimeFormat("en-GB", {
-    day: "2-digit",
-    month: "long",
-    year: "numeric",
-  }).format(new Date(date));
-}
-
-const statusColors: Record<string, string> = {
-  draft: "bg-gray-100 text-gray-700",
-  sent: "bg-blue-100 text-blue-700",
-  paid: "bg-emerald-100 text-emerald-700",
-  overdue: "bg-red-100 text-red-700",
+const EVENT: Record<string, string> = {
+  created: "Draft created",
+  sent: "Emailed",
+  marked_sent: "Marked as sent",
+  viewed: "Client opened the online invoice",
+  reminder: "Reminder",
+  payment: "Payment recorded",
+  payment_removed: "Payment removed",
+  voided: "Voided",
 };
 
+const when = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "short",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
 export default function InvoiceDetailPage() {
-  const params = useParams<{ id: string }>();
+  const id = useParams<{ id: string }>().id ?? "";
   const [, setLocation] = useLocation();
-  const invoiceId = params.id ?? "";
   const utils = trpc.useUtils();
+  const [dialog, setDialog] = useState<"send" | "pay" | "repeat" | null>(null);
 
-  const { data: invoice, isLoading } = trpc.invoice.getById.useQuery(
-    { id: invoiceId },
-    { enabled: !!invoiceId }
-  );
+  const query = trpc.invoice.getById.useQuery({ id }, { enabled: !!id });
+  const settings = trpc.organization.settings.useQuery();
+  const events = trpc.invoice.events.useQuery({ id }, { enabled: !!id });
 
-  const generatePdf = trpc.invoice.generatePdf.useMutation({
-    onSuccess: data => {
-      downloadPdf(data.filename, data.base64);
-    },
-    onError: err => toast.error(err.message),
+  const refresh = () => {
+    utils.invoice.invalidate();
+    utils.dashboard.invalidate();
+  };
+  const onError = (err: { message: string }) => toast.error(err.message);
+  const pdf = trpc.invoice.generatePdf.useMutation({
+    onSuccess: data => downloadPdf(data.filename, data.base64),
+    onError,
   });
-
-  const sendEmail = trpc.invoice.sendEmail.useMutation({
-    onSuccess: data => {
-      toast.success(`Sent to ${data.sentTo}`);
-      utils.invoice.invalidate();
-      utils.dashboard.invalidate();
-    },
-    onError: err => toast.error(err.message),
+  const setStatus = trpc.invoice.updateStatus.useMutation({
+    onSuccess: refresh,
+    onError,
   });
-
-  const updateStatus = trpc.invoice.updateStatus.useMutation({
+  const removePayment = trpc.invoice.deletePayment.useMutation({
     onSuccess: () => {
-      toast.success("Status updated");
-      utils.invoice.invalidate();
-      utils.dashboard.invalidate();
+      toast.success("Payment removed");
+      refresh();
     },
-    onError: err => toast.error(err.message),
+    onError,
   });
-
-  const deleteInvoice = trpc.invoice.delete.useMutation({
+  const duplicate = trpc.invoice.duplicate.useMutation({
+    onSuccess: copy => {
+      refresh();
+      toast.success("Copied to a new draft");
+      setLocation(`/invoices/${copy?.id}/edit`);
+    },
+    onError,
+  });
+  const remove = trpc.invoice.delete.useMutation({
     onSuccess: () => {
-      toast.success("Invoice deleted");
+      refresh();
+      toast.success("Draft deleted");
       setLocation("/invoices");
     },
-    onError: err => toast.error(err.message),
+    onError,
   });
 
-  if (isLoading) {
+  if (query.error)
     return (
-      <div className="space-y-4">
-        <Skeleton className="h-8 w-48" />
-        <Skeleton className="h-64 w-full" />
-      </div>
-    );
-  }
-
-  if (!invoice) {
-    return (
-      <div className="text-center py-12">
-        <p className="text-muted-foreground">Invoice not found</p>
+      <div role="alert" className="py-12 text-center">
+        <p className="text-muted-foreground">{query.error.message}</p>
         <Button
           variant="outline"
           className="mt-4"
           onClick={() => setLocation("/invoices")}
         >
-          Back to Invoices
+          Back to invoices
         </Button>
       </div>
     );
+  const invoice = query.data;
+  if (!invoice || !settings.data)
+    return <Skeleton className="h-[70vh] w-full" />;
+
+  const open = invoice.status === "sent" || invoice.status === "overdue";
+  const draft = invoice.status === "draft";
+  const untouched = invoice.payments.length === 0;
+  const paid = Number(invoice.amountPaid);
+  const share = Number(invoice.total) ? paid / Number(invoice.total) : 0;
+
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(invoice!.url);
+      toast.success("Link copied");
+    } catch {
+      // Clipboard access can be refused; show the link so it can be copied.
+      window.prompt("Copy this link", invoice!.url);
+    }
   }
 
-  const formatCurrency = (v: number | string) =>
-    formatMoney(v, invoice.currency);
-  const awaiting = invoice.status === "sent" || invoice.status === "overdue";
-
   return (
-    <div className="space-y-6 max-w-4xl">
-      {/* Header */}
+    <div className="space-y-6">
       <div className="flex flex-wrap items-center gap-3">
         <Button
           variant="ghost"
@@ -123,249 +145,248 @@ export default function InvoiceDetailPage() {
         >
           <ArrowLeft className="h-4 w-4" />
         </Button>
-        <div className="min-w-[200px] flex-1">
-          <div className="flex items-center gap-3">
-            <h1 className="text-2xl font-bold tracking-tight font-mono">
-              {invoice.number}
-            </h1>
-            <Badge
-              variant="secondary"
-              className={`${statusColors[invoice.status]} capitalize`}
-            >
-              {invoice.status}
-            </Badge>
-          </div>
-          <p className="text-sm text-muted-foreground mt-1">
-            {invoice.clientName}{" "}
-            {invoice.clientCompany ? `(${invoice.clientCompany})` : ""}
+        <div className="min-w-[180px] flex-1">
+          <h1 className="font-mono text-2xl font-bold tracking-tight">
+            {invoice.number}
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            <InvoiceStatus status={invoice.status} partPaid={paid > 0} />
+            {open && <span> · {dueLabel(invoice.dueDate)}</span>}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {invoice.status === "draft" && (
+          {draft && (
             <Button
               variant="outline"
-              size="sm"
-              onClick={() => setLocation(`/invoices/${invoice.id}/edit`)}
+              onClick={() => setLocation(`/invoices/${id}/edit`)}
             >
-              <Edit className="h-4 w-4 mr-1.5" />
+              <Pencil className="mr-1.5 h-4 w-4" />
               Edit
             </Button>
           )}
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => generatePdf.mutate({ id: invoice.id })}
-            disabled={generatePdf.isPending}
-          >
-            <Download className="h-4 w-4 mr-1.5" />
-            {generatePdf.isPending ? "Preparing…" : "Download PDF"}
-          </Button>
-          <Button
-            variant={invoice.status === "draft" ? "default" : "outline"}
-            size="sm"
-            onClick={() =>
-              sendEmail.mutate({ id: invoice.id, reminder: awaiting })
-            }
-            disabled={sendEmail.isPending}
-          >
-            <Mail className="h-4 w-4 mr-1.5" />
-            {sendEmail.isPending
-              ? "Sending…"
-              : awaiting
-                ? "Send reminder"
-                : invoice.status === "paid"
-                  ? "Send copy"
-                  : "Send invoice"}
-          </Button>
-          {awaiting && (
+          {invoice.status !== "void" && (
             <Button
-              size="sm"
-              onClick={() =>
-                updateStatus.mutate({ id: invoice.id, status: "paid" })
-              }
-              disabled={updateStatus.isPending}
+              variant={draft ? "default" : "outline"}
+              onClick={() => setDialog("send")}
             >
-              <CheckCircle className="h-4 w-4 mr-1.5" />
-              Mark as paid
+              <Mail className="mr-1.5 h-4 w-4" />
+              {draft ? "Send" : open ? "Send again" : "Send a copy"}
             </Button>
           )}
+          {open && (
+            <Button onClick={() => setDialog("pay")}>Record payment</Button>
+          )}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="outline" size="icon" aria-label="More actions">
+                <MoreHorizontal className="h-4 w-4" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-56">
+              <DropdownMenuItem
+                disabled={pdf.isPending}
+                onClick={() => pdf.mutate({ id })}
+              >
+                <Download className="mr-2 h-4 w-4" />
+                Download PDF
+              </DropdownMenuItem>
+              {!draft && (
+                <DropdownMenuItem onClick={copyLink}>
+                  <Link2 className="mr-2 h-4 w-4" />
+                  Copy client&apos;s link
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem
+                disabled={duplicate.isPending}
+                onClick={() => duplicate.mutate({ id })}
+              >
+                <Copy className="mr-2 h-4 w-4" />
+                Duplicate
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => setDialog("repeat")}>
+                <Repeat className="mr-2 h-4 w-4" />
+                Repeat this invoice
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              {draft && (
+                <DropdownMenuItem
+                  onClick={() => setStatus.mutate({ id, status: "sent" })}
+                >
+                  Mark as sent
+                </DropdownMenuItem>
+              )}
+              {open && untouched && (
+                <DropdownMenuItem
+                  onClick={() => setStatus.mutate({ id, status: "draft" })}
+                >
+                  Back to draft, to edit
+                </DropdownMenuItem>
+              )}
+              {open && untouched && (
+                <DropdownMenuItem
+                  className="text-destructive"
+                  onClick={() =>
+                    confirm(
+                      `Void ${invoice.number}? It stays on record but nobody owes it. This can't be undone.`
+                    ) && setStatus.mutate({ id, status: "void" })
+                  }
+                >
+                  <X className="mr-2 h-4 w-4" />
+                  Void
+                </DropdownMenuItem>
+              )}
+              {draft && (
+                <DropdownMenuItem
+                  className="text-destructive"
+                  onClick={() =>
+                    confirm(
+                      `Delete draft ${invoice.number}? This can't be undone.`
+                    ) && remove.mutate({ id })
+                  }
+                >
+                  <Trash2 className="mr-2 h-4 w-4" />
+                  Delete draft
+                </DropdownMenuItem>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </div>
 
-      {/* Invoice Details */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <Card className="md:col-span-2">
-          <CardHeader>
-            <CardTitle className="text-base">Line items</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="overflow-x-auto">
-              <table className="w-full">
-                <thead>
-                  <tr className="border-b">
-                    <th className="text-left text-xs font-medium text-muted-foreground uppercase tracking-wider py-2 px-2">
-                      Description
-                    </th>
-                    <th className="text-center text-xs font-medium text-muted-foreground uppercase tracking-wider py-2 px-2">
-                      Qty
-                    </th>
-                    <th className="text-right text-xs font-medium text-muted-foreground uppercase tracking-wider py-2 px-2">
-                      Unit Price
-                    </th>
-                    <th className="text-right text-xs font-medium text-muted-foreground uppercase tracking-wider py-2 px-2">
-                      Amount
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {invoice.lineItems.map((item: any, idx: number) => (
-                    <tr key={idx} className="border-b last:border-0">
-                      <td className="py-3 px-2 text-sm">{item.description}</td>
-                      <td className="py-3 px-2 text-sm text-center font-mono">
-                        {Number(item.quantity)}
-                      </td>
-                      <td className="py-3 px-2 text-sm text-right font-mono">
-                        {formatCurrency(item.unitPrice)}
-                      </td>
-                      <td className="py-3 px-2 text-sm text-right font-mono font-medium">
-                        {formatCurrency(item.amount)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <Separator className="my-4" />
-
-            <div className="flex justify-end">
-              <div className="w-full max-w-64 space-y-2">
-                <div className="flex justify-between text-sm">
-                  <span className="text-muted-foreground">Subtotal</span>
-                  <span className="font-mono">
-                    {formatCurrency(invoice.subtotal)}
-                  </span>
-                </div>
-                <div className="flex justify-between text-sm">
-                  <span className="text-muted-foreground">
-                    VAT ({Number(invoice.taxRate)}%)
-                  </span>
-                  <span className="font-mono">
-                    {formatCurrency(invoice.taxAmount)}
-                  </span>
-                </div>
-                <Separator />
-                <div className="flex justify-between text-base font-bold">
-                  <span>Total</span>
-                  <span className="font-mono">
-                    {formatCurrency(invoice.total)}
-                  </span>
-                </div>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
+      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
+        <div className="min-w-0 lg:max-w-[820px]">
+          <InvoiceDocument seller={settings.data} invoice={invoice} />
+        </div>
 
         <div className="space-y-4">
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">Details</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3 text-sm">
-              <div>
-                <span className="text-muted-foreground block text-xs uppercase tracking-wider mb-1">
-                  Issue Date
-                </span>
-                <span>{formatDate(invoice.issueDate)}</span>
-              </div>
-              <div>
-                <span className="text-muted-foreground block text-xs uppercase tracking-wider mb-1">
-                  Due Date
-                </span>
-                <span>{formatDate(invoice.dueDate)}</span>
-              </div>
-              {invoice.sentAt && (
-                <div>
-                  <span className="text-muted-foreground block text-xs uppercase tracking-wider mb-1">
-                    Sent
-                  </span>
-                  <span>{formatDate(invoice.sentAt)}</span>
-                </div>
-              )}
-              {invoice.paidAt && (
-                <div>
-                  <span className="text-muted-foreground block text-xs uppercase tracking-wider mb-1">
-                    Paid
-                  </span>
-                  <span>{formatDate(invoice.paidAt)}</span>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">Client</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-1 text-sm">
-              <p className="font-medium">{invoice.clientName}</p>
-              {invoice.clientCompany && (
-                <p className="text-muted-foreground">{invoice.clientCompany}</p>
-              )}
-              {invoice.clientEmail && (
-                <p className="text-muted-foreground">{invoice.clientEmail}</p>
-              )}
-              {invoice.clientAddressLine1 && (
-                <p>{invoice.clientAddressLine1}</p>
-              )}
-              {invoice.clientAddressLine2 && (
-                <p>{invoice.clientAddressLine2}</p>
-              )}
-              {(invoice.clientCity || invoice.clientPostcode) && (
-                <p>
-                  {invoice.clientCity}
-                  {invoice.clientCity && invoice.clientPostcode ? ", " : ""}
-                  {invoice.clientPostcode}
-                </p>
-              )}
-            </CardContent>
-          </Card>
-
-          {invoice.notes && (
+          {!draft && invoice.status !== "void" && (
             <Card>
               <CardHeader>
-                <CardTitle className="text-base">Notes</CardTitle>
+                <CardTitle className="text-base">Payment</CardTitle>
               </CardHeader>
-              <CardContent>
-                <p className="whitespace-pre-wrap text-sm text-muted-foreground">
-                  {invoice.notes}
-                </p>
+              <CardContent className="space-y-4">
+                <div>
+                  <p className="text-2xl font-bold tabular-nums">
+                    {money(
+                      open ? invoice.balance : invoice.total,
+                      invoice.currency
+                    )}
+                  </p>
+                  <p className="text-sm text-muted-foreground">
+                    {open ? "still to pay" : "paid in full"}
+                    {paid > 0 &&
+                      open &&
+                      `, ${money(paid, invoice.currency)} received`}
+                  </p>
+                </div>
+                <div className="h-1.5 bg-muted" aria-hidden="true">
+                  <div
+                    className="h-full origin-left bg-primary transition-transform duration-700 ease-out"
+                    style={{ transform: `scaleX(${share})` }}
+                  />
+                </div>
+                {invoice.payments.length > 0 && (
+                  <ul className="divide-y text-sm">
+                    {invoice.payments.map(p => (
+                      <li
+                        key={p.id}
+                        className="flex items-center justify-between gap-2 py-2"
+                      >
+                        <span className="min-w-0">
+                          {shortDate(p.paidOn)}
+                          <span className="block truncate text-xs text-muted-foreground">
+                            {[p.method && METHOD_LABEL[p.method], p.reference]
+                              .filter(Boolean)
+                              .join(", ")}
+                          </span>
+                        </span>
+                        <span className="flex items-center gap-1 tabular-nums">
+                          {money(p.amount, p.currency)}
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7 text-muted-foreground"
+                            aria-label={`Remove payment of ${money(p.amount, p.currency)}`}
+                            onClick={() =>
+                              confirm("Remove this payment?") &&
+                              removePayment.mutate({ id: p.id })
+                            }
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </Button>
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </CardContent>
             </Card>
           )}
 
-          {invoice.status !== "paid" && (
-            <Button
-              variant="destructive"
-              size="sm"
-              className="w-full"
-              onClick={() => {
-                if (
-                  confirm(
-                    `Delete invoice ${invoice.number}? This can't be undone.`
-                  )
-                ) {
-                  deleteInvoice.mutate({ id: invoice.id });
-                }
-              }}
-              disabled={deleteInvoice.isPending}
-            >
-              <Trash2 className="h-4 w-4 mr-1.5" />
-              Delete invoice
-            </Button>
+          {!draft && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Client&apos;s page</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3 text-sm">
+                <p className="text-muted-foreground">
+                  {invoice.viewedAt
+                    ? `First opened ${when.format(new Date(invoice.viewedAt))}. Seen ${invoice.viewCount} ${invoice.viewCount === 1 ? "time" : "times"}.`
+                    : "Not opened yet."}
+                </p>
+                <div className="flex gap-2">
+                  <Button variant="outline" size="sm" onClick={copyLink}>
+                    <Link2 className="mr-1.5 h-4 w-4" />
+                    Copy link
+                  </Button>
+                  <Button variant="ghost" size="sm" asChild>
+                    <a
+                      href={`/i/${invoice.publicToken}?preview`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      <ExternalLink className="mr-1.5 h-4 w-4" />
+                      Preview
+                    </a>
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
           )}
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Activity</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <ol className="space-y-3 text-sm">
+                {events.data?.map(e => (
+                  <li key={e.id}>
+                    {EVENT[e.type] ?? e.type}
+                    <span className="block break-words text-xs text-muted-foreground">
+                      {when.format(new Date(e.createdAt))}
+                      {e.detail && `, ${e.detail}`}
+                    </span>
+                  </li>
+                ))}
+                {events.data?.length === 0 && (
+                  <li className="text-muted-foreground">Nothing yet</li>
+                )}
+              </ol>
+            </CardContent>
+          </Card>
         </div>
       </div>
+
+      {dialog === "send" && (
+        <SendDialog invoice={invoice} onClose={() => setDialog(null)} />
+      )}
+      {dialog === "pay" && (
+        <PaymentDialog invoice={invoice} onClose={() => setDialog(null)} />
+      )}
+      {dialog === "repeat" && (
+        <RepeatDialog invoice={invoice} onClose={() => setDialog(null)} />
+      )}
     </div>
   );
 }
