@@ -7,6 +7,7 @@
  * path-alias or extensionless imports — the thing that made Vercel's own
  * tracer fail with ERR_MODULE_NOT_FOUND.
  */
+import "./_core/deployed"; // must stay first
 import { createApp } from "./_core/app";
 import { warnIfDevAuthMisconfigured } from "./auth/devAuth";
 
