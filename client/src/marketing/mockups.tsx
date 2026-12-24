@@ -4,16 +4,13 @@ import {
   FileText,
   Users,
   Settings,
-  Search,
-  Bell,
+  CalendarCheck,
   Plus,
-  TrendingUp,
   ArrowUpRight,
-  CheckCircle2,
   Send,
-  Clock,
 } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
+import { HermiteMark } from "@/brand/HermiteMark";
 import { CountUp, EASE, Stagger, StaggerItem } from "./motion";
 import type { ReactNode } from "react";
 
@@ -21,9 +18,8 @@ const gbp = (v: number) => `£${Math.round(v).toLocaleString("en-GB")}`;
 const num = (v: number) => Math.round(v).toLocaleString("en-GB");
 
 /**
- * Faux product-UI "screenshots". Per DESIGN.md, product screenshots are the
- * protagonist of every section, so these are built as high-fidelity HTML/CSS
- * renders of the actual HermiteFlow app, framed in dark surface-1 panels.
+ * Illustrations of the HermiteFlow app with sample data. Show only what the
+ * product really does: no feature may appear here before it exists.
  */
 
 /** App-window chrome wrapper with traffic-light dots + a fake URL bar. */
@@ -65,26 +61,23 @@ const sidebarNav = [
   { icon: LayoutDashboard, label: "Dashboard", active: true },
   { icon: FileText, label: "Invoices", active: false },
   { icon: Users, label: "Clients", active: false },
+  { icon: CalendarCheck, label: "Bookings", active: false },
   { icon: Settings, label: "Settings", active: false },
 ];
 
 const stats = [
   {
     label: "Total Revenue",
-    n: 248910,
+    n: 38410,
     fmt: gbp,
-    delta: "+18.2%",
-    accent: "var(--mkt-success)",
   },
-  { label: "Outstanding", n: 32540, fmt: gbp, delta: "+4.1%", accent: "#d8a200" },
+  { label: "Outstanding", n: 4180, fmt: gbp },
   {
     label: "Invoices",
-    n: 1284,
+    n: 46,
     fmt: num,
-    delta: "+96",
-    accent: "var(--mkt-primary)",
   },
-  { label: "Overdue", n: 7, fmt: num, delta: "−3", accent: "#c75d5d" },
+  { label: "Overdue", n: 1, fmt: num },
 ];
 
 type Row = {
@@ -105,8 +98,8 @@ const rows: Row[] = [
   },
   {
     number: "INV-2026-183",
-    client: "Atlas Logistics",
-    total: "£18,950.00",
+    client: "Harbour Press",
+    total: "£1,950.00",
     status: "Sent",
     due: "28 Jun",
   },
@@ -119,8 +112,8 @@ const rows: Row[] = [
   },
   {
     number: "INV-2026-181",
-    client: "Meridian Health",
-    total: "£9,120.00",
+    client: "Fern & Flint",
+    total: "£3,120.00",
     status: "Paid",
     due: "09 Jun",
   },
@@ -137,10 +130,22 @@ const statusStyles: Record<
   Row["status"],
   { dot: string; text: string; bg: string }
 > = {
-  Paid: { dot: "var(--mkt-success)", text: "var(--mkt-success-ink)", bg: "rgba(39,166,68,0.12)" },
-  Sent: { dot: "var(--mkt-primary)", text: "var(--mkt-primary-soft)", bg: "rgba(94,106,210,0.14)" },
+  Paid: {
+    dot: "var(--mkt-success)",
+    text: "var(--mkt-success-ink)",
+    bg: "rgba(39,166,68,0.12)",
+  },
+  Sent: {
+    dot: "var(--mkt-primary)",
+    text: "var(--mkt-primary-soft)",
+    bg: "color-mix(in oklab, var(--accent) 14%, transparent)",
+  },
   Overdue: { dot: "#c75d5d", text: "#f0a0a0", bg: "rgba(199,93,93,0.12)" },
-  Draft: { dot: "var(--mkt-ink-tertiary)", text: "var(--mkt-mock-ink-2)", bg: "rgba(255,255,255,0.05)" },
+  Draft: {
+    dot: "var(--mkt-ink-tertiary)",
+    text: "var(--mkt-mock-ink-2)",
+    bg: "rgba(255,255,255,0.05)",
+  },
 };
 
 const StatusBadge = ({ status }: { status: Row["status"] }) => {
@@ -159,34 +164,6 @@ const StatusBadge = ({ status }: { status: Row["status"] }) => {
   );
 };
 
-/** Mini revenue bar chart rendered with divs — bars grow in when in view. */
-function MiniChart() {
-  const bars = [38, 52, 44, 61, 49, 72, 66, 81, 70, 88, 79, 96];
-  const reduce = useReducedMotion();
-  return (
-    <div className="flex h-[120px] items-end gap-1.5 sm:gap-2">
-      {bars.map((h, i) => (
-        <div key={i} className="flex flex-1 flex-col items-center gap-1.5">
-          <motion.div
-            className="w-full origin-bottom rounded-[3px]"
-            style={{
-              background:
-                i === bars.length - 1
-                  ? "var(--mkt-primary)"
-                  : "linear-gradient(180deg, rgba(94,106,210,0.55), rgba(94,106,210,0.12))",
-            }}
-            initial={reduce ? false : { height: 0 }}
-            whileInView={reduce ? undefined : { height: `${h}%` }}
-            viewport={{ once: true, margin: "-40px" }}
-            animate={reduce ? { height: `${h}%` } : undefined}
-            transition={{ duration: 0.7, delay: i * 0.04, ease: EASE }}
-          />
-        </div>
-      ))}
-    </div>
-  );
-}
-
 /**
  * The hero "screenshot": the full HermiteFlow dashboard.
  */
@@ -197,9 +174,7 @@ export function ProductDashboardMock({ className }: { className?: string }) {
         {/* Sidebar */}
         <aside className="hidden w-[200px] shrink-0 flex-col border-r border-[var(--mkt-mock-1)] bg-[var(--mkt-surface-0)] p-3 sm:flex">
           <div className="flex items-center gap-2 px-2 py-2">
-            <div className="flex h-6 w-6 items-center justify-center rounded-md bg-[var(--mkt-primary)] text-[13px] font-bold text-white">
-              I
-            </div>
+            <HermiteMark size={16} product="flow" title="" />
             <span className="text-[14px] font-semibold tracking-tight text-[var(--mkt-ink)]">
               HermiteFlow
             </span>
@@ -217,21 +192,25 @@ export function ProductDashboardMock({ className }: { className?: string }) {
               >
                 <item.icon
                   className="h-3.5 w-3.5"
-                  style={{ color: item.active ? "var(--mkt-primary-hover)" : undefined }}
+                  style={{
+                    color: item.active ? "var(--mkt-primary-hover)" : undefined,
+                  }}
                 />
                 {item.label}
               </div>
             ))}
           </nav>
           <div className="mt-auto flex items-center gap-2 rounded-md px-2 py-2">
-            <div className="h-7 w-7 rounded-full bg-gradient-to-br from-[var(--mkt-primary)] to-[var(--mkt-primary-hover)] text-center text-[12px] font-semibold leading-7 text-white">
-              A
+            <div className="h-7 w-7 rounded-full bg-gradient-to-br from-[var(--mkt-primary)] to-[var(--mkt-primary-hover)] text-center text-[12px] font-semibold leading-7 text-[var(--accent-ink)]">
+              Y
             </div>
             <div className="min-w-0">
               <div className="truncate text-[12px] font-medium text-[var(--mkt-ink-muted)]">
-                Avery Klein
+                Your studio
               </div>
-              <div className="truncate text-[10px] text-[var(--mkt-ink-tertiary)]">Admin</div>
+              <div className="truncate text-[10px] text-[var(--mkt-ink-tertiary)]">
+                Owner
+              </div>
             </div>
           </div>
         </aside>
@@ -245,20 +224,13 @@ export function ProductDashboardMock({ className }: { className?: string }) {
                 Dashboard
               </div>
               <div className="text-[11px] text-[var(--mkt-ink-tertiary)]">
-                Overview of your invoicing activity
+                What you've been paid, and what you're owed
               </div>
             </div>
             <div className="flex items-center gap-2">
-              <div className="hidden items-center gap-1.5 rounded-md border border-[var(--mkt-hairline)] bg-[var(--mkt-surface-1)] px-2.5 py-1.5 text-[11px] text-[var(--mkt-ink-tertiary)] md:flex">
-                <Search className="h-3 w-3" />
-                Search…
-              </div>
-              <div className="flex h-7 w-7 items-center justify-center rounded-md border border-[var(--mkt-hairline)] bg-[var(--mkt-surface-1)]">
-                <Bell className="h-3.5 w-3.5 text-[var(--mkt-ink-subtle)]" />
-              </div>
-              <div className="flex items-center gap-1.5 rounded-md bg-[var(--mkt-primary)] px-2.5 py-1.5 text-[11px] font-medium text-white">
+              <div className="flex items-center gap-1.5 rounded-md bg-[var(--mkt-primary)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--accent-ink)]">
                 <Plus className="h-3 w-3" />
-                New Invoice
+                New invoice
               </div>
             </div>
           </div>
@@ -266,47 +238,30 @@ export function ProductDashboardMock({ className }: { className?: string }) {
           {/* Body */}
           <div className="flex-1 space-y-4 p-4 sm:p-5">
             {/* Stats */}
-            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
               {stats.map(s => (
                 <div
                   key={s.label}
                   className="rounded-lg border border-[var(--mkt-mock-2)] bg-[var(--mkt-surface-1)] p-3"
                 >
-                  <div className="text-[11px] text-[var(--mkt-ink-tertiary)]">{s.label}</div>
+                  <div className="text-[11px] text-[var(--mkt-ink-tertiary)]">
+                    {s.label}
+                  </div>
                   <CountUp
                     to={s.n}
                     format={s.fmt}
                     className="mt-1.5 block text-[18px] font-semibold tracking-tight text-[var(--mkt-ink)]"
                   />
-                  <div
-                    className="mt-1 inline-flex items-center gap-1 text-[10px] font-medium"
-                    style={{ color: s.accent }}
-                  >
-                    <TrendingUp className="h-2.5 w-2.5" />
-                    {s.delta}
-                  </div>
                 </div>
               ))}
             </div>
 
-            {/* Chart + table */}
-            <div className="grid grid-cols-1 gap-3 lg:grid-cols-5">
-              <div className="rounded-lg border border-[var(--mkt-mock-2)] bg-[var(--mkt-surface-1)] p-4 lg:col-span-2">
-                <div className="flex items-center justify-between">
-                  <div className="text-[12px] font-medium text-[var(--mkt-ink-muted)]">
-                    Revenue
-                  </div>
-                  <span className="text-[10px] text-[var(--mkt-ink-tertiary)]">Last 12 mo</span>
-                </div>
-                <div className="mt-4">
-                  <MiniChart />
-                </div>
-              </div>
-
-              <div className="rounded-lg border border-[var(--mkt-mock-2)] bg-[var(--mkt-surface-1)] lg:col-span-3">
+            {/* Recent invoices */}
+            <div>
+              <div className="rounded-lg border border-[var(--mkt-mock-2)] bg-[var(--mkt-surface-1)]">
                 <div className="flex items-center justify-between border-b border-[var(--mkt-mock-1)] px-4 py-2.5">
                   <span className="text-[12px] font-medium text-[var(--mkt-ink-muted)]">
-                    Recent Invoices
+                    Recent invoices
                   </span>
                   <span className="inline-flex items-center gap-1 text-[10px] text-[var(--mkt-primary-hover)]">
                     View all <ArrowUpRight className="h-2.5 w-2.5" />
@@ -316,9 +271,9 @@ export function ProductDashboardMock({ className }: { className?: string }) {
                   {rows.map(r => (
                     <StaggerItem
                       key={r.number}
-                      className="grid grid-cols-[1.1fr_1.2fr_0.9fr_0.8fr] items-center gap-2 px-4 py-2.5 text-[11px]"
+                      className="grid grid-cols-[auto_minmax(0,1fr)_auto_64px] items-center gap-2 px-4 py-2.5 text-[11px]"
                     >
-                      <span className="font-mono text-[var(--mkt-primary-soft)]">
+                      <span className="whitespace-nowrap font-mono text-[var(--mkt-primary-soft)]">
                         {r.number}
                       </span>
                       <span className="truncate text-[var(--mkt-ink-muted)]">
@@ -345,9 +300,9 @@ export function ProductDashboardMock({ className }: { className?: string }) {
 /** Secondary mock: an invoice being composed (used in feature sections). */
 export function InvoiceComposerMock({ className }: { className?: string }) {
   const lines = [
-    { desc: "Brand strategy & positioning", qty: "1", price: "£6,500.00" },
-    { desc: "Website design — 14 screens", qty: "14", price: "£11,200.00" },
-    { desc: "Design system & handoff", qty: "1", price: "£3,800.00" },
+    { desc: "Wedding film, full day", qty: "1", price: "£2,400.00" },
+    { desc: "Second shooter", qty: "1", price: "£650.00" },
+    { desc: "Extra edit, 5 minutes", qty: "1", price: "£350.00" },
   ];
   return (
     <WindowFrame className={className} url="flow.hermitelabs.com/invoices/new">
@@ -356,7 +311,7 @@ export function InvoiceComposerMock({ className }: { className?: string }) {
         <div className="border-b border-[var(--mkt-mock-1)] p-5 lg:border-b-0 lg:border-r">
           <div className="flex items-center justify-between">
             <span className="text-[13px] font-semibold tracking-tight text-[var(--mkt-ink)]">
-              New Invoice
+              New invoice
             </span>
             <span className="rounded-full bg-white/5 px-2 py-0.5 text-[10px] font-medium text-[var(--mkt-mock-ink-2)]">
               Draft
@@ -399,7 +354,9 @@ export function InvoiceComposerMock({ className }: { className?: string }) {
                   key={i}
                   className="flex items-center justify-between border-b border-[var(--mkt-line-soft)] px-3 py-2 text-[11px] last:border-0"
                 >
-                  <span className="truncate text-[var(--mkt-ink-muted)]">{l.desc}</span>
+                  <span className="truncate text-[var(--mkt-ink-muted)]">
+                    {l.desc}
+                  </span>
                   <span className="ml-3 shrink-0 font-mono text-[var(--mkt-ink)]">
                     {l.price}
                   </span>
@@ -417,11 +374,11 @@ export function InvoiceComposerMock({ className }: { className?: string }) {
           <div className="rounded-lg bg-white p-5 text-black shadow-[0_20px_60px_-30px_rgba(0,0,0,0.8)]">
             <div className="flex items-start justify-between">
               <div>
-                <div className="text-[15px] font-bold tracking-tight text-[var(--mkt-primary)]">
-                  HermiteFlow
+                <div className="text-[15px] font-bold tracking-tight">
+                  Your Studio
                 </div>
                 <div className="mt-0.5 text-[10px] text-neutral-500">
-                  Your Company Ltd
+                  12 Example Street, London
                 </div>
               </div>
               <div className="text-right">
@@ -449,24 +406,24 @@ export function InvoiceComposerMock({ className }: { className?: string }) {
             <div className="space-y-1 text-[11px]">
               <div className="flex justify-between text-neutral-500">
                 <span>Subtotal</span>
-                <span className="font-mono">£21,500.00</span>
+                <span className="font-mono">£3,400.00</span>
               </div>
               <div className="flex justify-between text-neutral-500">
                 <span>VAT (20%)</span>
-                <span className="font-mono">£4,300.00</span>
+                <span className="font-mono">£680.00</span>
               </div>
               <div className="flex justify-between pt-1 text-[13px] font-semibold text-black">
                 <span>Total due</span>
-                <span className="font-mono">£25,800.00</span>
+                <span className="font-mono">£4,080.00</span>
               </div>
             </div>
           </div>
           <div className="mt-3 flex gap-2">
-            <div className="flex flex-1 items-center justify-center gap-1.5 rounded-md bg-[var(--mkt-primary)] py-2 text-[11px] font-medium text-white">
+            <div className="flex flex-1 items-center justify-center gap-1.5 rounded-md bg-[var(--mkt-primary)] py-2 text-[11px] font-medium text-[var(--accent-ink)]">
               <Send className="h-3 w-3" /> Send invoice
             </div>
             <div className="flex items-center justify-center rounded-md border border-[var(--mkt-hairline)] bg-[var(--mkt-surface-1)] px-3 py-2 text-[11px] text-[var(--mkt-ink-muted)]">
-              Preview PDF
+              PDF
             </div>
           </div>
         </div>
@@ -475,47 +432,58 @@ export function InvoiceComposerMock({ className }: { className?: string }) {
   );
 }
 
-/** Small "automation" mock used in a feature row. */
-export function AutomationMock({ className }: { className?: string }) {
-  const steps = [
-    { icon: Send, label: "Invoice sent", time: "Day 0", done: true },
-    { icon: Clock, label: "Reminder scheduled", time: "Day 7", done: true },
-    { icon: Bell, label: "Overdue notice", time: "Day 30", done: false },
-    { icon: CheckCircle2, label: "Marked paid", time: "Auto", done: false },
-  ];
+/** An enquiry on its way to becoming an invoice. */
+export function BookingToInvoiceMock({ className }: { className?: string }) {
+  const stages = ["New", "Contacted", "Quoted", "Confirmed", "Completed"];
   return (
-    <div className={cn("mkt-panel rounded-xl p-5", className)}>
-      <div className="flex items-center justify-between">
-        <span className="text-[13px] font-medium text-[var(--mkt-ink-muted)]">
-          Payment workflow
-        </span>
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-[rgba(39,166,68,0.12)] px-2 py-0.5 text-[11px] font-medium text-[var(--mkt-success-ink)]">
-          <span className="h-1.5 w-1.5 rounded-full bg-[var(--mkt-success)]" /> Active
-        </span>
-      </div>
-      <Stagger className="mt-4 space-y-2.5">
-        {steps.map((s, i) => (
-          <StaggerItem
-            key={i}
-            className="flex items-center gap-3 rounded-lg border border-[var(--mkt-mock-2)] bg-[var(--mkt-surface-0)] px-3 py-2.5"
-          >
-            <div
-              className={cn(
-                "flex h-7 w-7 items-center justify-center rounded-md",
-                s.done
-                  ? "bg-[var(--mkt-primary)]/15 text-[var(--mkt-primary-hover)]"
-                  : "bg-white/5 text-[var(--mkt-ink-tertiary)]"
-              )}
-            >
-              <s.icon className="h-3.5 w-3.5" />
-            </div>
-            <span className="flex-1 text-[12px] text-[var(--mkt-ink-muted)]">{s.label}</span>
-            <span className="font-mono text-[11px] text-[var(--mkt-ink-tertiary)]">
-              {s.time}
+    <WindowFrame className={className} url="flow.hermitelabs.com/bookings">
+      <div className="p-5 text-left sm:p-7">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <span className="text-[17px] font-semibold text-[var(--mkt-ink)]">
+            Rosie Hart
+          </span>
+          <span className="font-mono text-[15px] text-[var(--mkt-ink)]">
+            £2,850.00
+          </span>
+        </div>
+        <p className="mt-1 text-[13px] text-[var(--mkt-ink-subtle)]">
+          Wedding photography, full day. From your website.
+        </p>
+        <ol className="mt-6 grid grid-cols-5 gap-1.5">
+          {stages.map((stage, i) => (
+            <li key={stage} className="min-w-0">
+              <div
+                className="h-1"
+                style={{
+                  background:
+                    i <= 3 ? "var(--accent)" : "var(--mkt-hairline-strong)",
+                }}
+              />
+              <span
+                className={cn(
+                  "mt-2 block truncate text-[10px] sm:text-[12px]",
+                  i === 3
+                    ? "text-[var(--mkt-ink)]"
+                    : "text-[var(--mkt-ink-subtle)]"
+                )}
+              >
+                {stage}
+              </span>
+            </li>
+          ))}
+        </ol>
+        <div className="mt-7 border-t border-[var(--mkt-hairline)] pt-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 text-[13px]">
+            <span className="font-mono text-[var(--mkt-ink)]">
+              INV-2026-185
             </span>
-          </StaggerItem>
-        ))}
-      </Stagger>
-    </div>
+            <span className="text-[var(--mkt-ink-subtle)]">
+              £2,850.00 + £570.00 VAT
+            </span>
+            <StatusBadge status="Sent" />
+          </div>
+        </div>
+      </div>
+    </WindowFrame>
   );
 }

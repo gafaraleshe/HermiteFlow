@@ -2,10 +2,11 @@ import { useEffect, useState } from "react";
 import { Link, useLocation } from "wouter";
 import { Menu, X } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { getLoginUrl } from "@/const";
+import { getLoginUrl, getSignupUrl } from "@/const";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { Container, MButton } from "./primitives";
 import { HermiteMark } from "@/brand/HermiteMark";
+import { CONTACT_EMAIL } from "@shared/contact";
 import type { ReactNode } from "react";
 
 const toggleMkt =
@@ -28,8 +29,8 @@ const footerColumns: {
     links: [
       { label: "Features", href: "/features" },
       { label: "Pricing", href: "/pricing" },
-      { label: "Dashboard", href: "/dashboard" },
-      { label: "Changelog", href: "/features" },
+      { label: "Docs", href: "/docs" },
+      { label: "API", href: "/docs#api" },
     ],
   },
   {
@@ -37,26 +38,24 @@ const footerColumns: {
     links: [
       { label: "About", href: "/about" },
       { label: "Contact", href: "/contact" },
-      { label: "Careers", href: "/about" },
-      { label: "Customers", href: "/" },
+      { label: "Privacy", href: "/privacy" },
+      { label: "Terms", href: "/terms" },
     ],
   },
   {
-    title: "Resources",
+    title: "Account",
     links: [
-      { label: "Documentation", href: "/docs" },
-      { label: "API reference", href: "/docs#api" },
-      { label: "Guides", href: "/docs#quickstart" },
-      { label: "Status", href: "/" },
+      { label: "Sign in", href: "/login" },
+      { label: "Create account", href: "/signup" },
+      { label: "Dashboard", href: "/dashboard" },
     ],
   },
   {
-    title: "Hermite Labs",
+    title: "Family",
     links: [
       { label: "Hermite Labs", href: "https://hermitelabs.com" },
-      { label: "Hermite AI", href: "https://ai.hermitelabs.com" },
-      { label: "Hermite Auth", href: "https://auth.hermitelabs.com" },
-      { label: "Hermite Analytics", href: "https://analytics.hermitelabs.com" },
+      { label: "HermiteCut", href: "https://cut.hermitelabs.com" },
+      { label: "Gaffy Studios", href: "https://gaffystudios.com" },
     ],
   },
 ];
@@ -69,7 +68,9 @@ function Wordmark() {
     >
       {/* Accent lands on the right crossbar segment only — never the whole mark. */}
       <HermiteMark size={22} product="flow" title="HermiteFlow" />
-      Hermite<span className="text-[var(--accent)]">Flow</span>
+      <span>
+        Hermite<span className="text-[var(--accent)]">Flow</span>
+      </span>
     </Link>
   );
 }
@@ -130,7 +131,7 @@ function TopNav() {
           </MButton>
           {/* Paper, not accent: the hero CTA is the single accent on the page.
               Two accent buttons would blow the ~5% budget. */}
-          <MButton variant="inverse" size="sm" href={getLoginUrl()}>
+          <MButton variant="inverse" size="sm" href={getSignupUrl()}>
             Get started
           </MButton>
         </div>
@@ -140,7 +141,8 @@ function TopNav() {
           <button
             className="flex h-9 w-9 items-center justify-center rounded-md text-[var(--mkt-ink-muted)] hover:bg-[var(--mkt-surface-3)]"
             onClick={() => setMobileOpen(v => !v)}
-            aria-label="Toggle menu"
+            aria-label={mobileOpen ? "Close menu" : "Open menu"}
+            aria-expanded={mobileOpen}
           >
             {mobileOpen ? (
               <X className="h-5 w-5" />
@@ -167,7 +169,7 @@ function TopNav() {
               <MButton variant="secondary" size="md" href={getLoginUrl()}>
                 Sign in
               </MButton>
-              <MButton variant="primary" size="md" href={getLoginUrl()}>
+              <MButton variant="primary" size="md" href={getSignupUrl()}>
                 Get started
               </MButton>
             </div>
@@ -186,13 +188,9 @@ function Footer() {
           <div className="col-span-2">
             <Wordmark />
             <p className="mt-4 max-w-[34ch] text-[14px] leading-relaxed text-[var(--mkt-ink-subtle)]">
-              Invoicing for creatives. Turn every booking into a paid invoice —
-              without the busywork. Part of Hermite Labs.
+              Invoicing for photographers, filmmakers and studios. Made by
+              Hermite Labs.
             </p>
-            <div className="mt-5 inline-flex items-center gap-2 rounded-full border border-[var(--mkt-hairline)] bg-[var(--mkt-surface-1)] px-3 py-1.5 text-[12px] text-[var(--mkt-ink-muted)]">
-              <span className="h-2 w-2 rounded-full bg-[var(--mkt-success)]" />
-              All systems operational
-            </div>
           </div>
           {footerColumns.map(col => (
             <div key={col.title}>
@@ -223,15 +221,14 @@ function Footer() {
           ))}
         </div>
         <div className="mt-14 flex flex-col items-center justify-between gap-4 border-t border-[var(--mkt-hairline-soft)] pt-6 sm:flex-row">
-          <span className="text-[12px] text-[var(--mkt-ink-tertiary)]">
-            © {new Date().getFullYear()} Hermite Labs · Gaffy Studios. All
-            rights reserved.
+          <span className="text-[12px] text-[var(--mkt-ink-subtle)]">
+            © {new Date().getFullYear()} Hermite Labs
           </span>
           <a
-            href="https://hermitelabs.com"
-            className="text-[12px] text-[var(--mkt-ink-tertiary)] hover:text-[var(--mkt-ink)]"
+            href={`mailto:${CONTACT_EMAIL}`}
+            className="text-[12px] text-[var(--mkt-ink-subtle)] hover:text-[var(--mkt-ink)]"
           >
-            Part of Hermite Labs →
+            {CONTACT_EMAIL}
           </a>
         </div>
       </Container>

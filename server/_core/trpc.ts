@@ -23,6 +23,17 @@ const requireOrg = t.middleware(async opts => {
 
 export const protectedProcedure = t.procedure.use(requireOrg);
 
+/** For anything that changes data: every role except read-only viewers. */
+export const writeProcedure = protectedProcedure.use(async opts => {
+  if (opts.ctx.active.role === "viewer") {
+    throw new TRPCError({
+      code: "FORBIDDEN",
+      message: "You have view-only access to this workspace.",
+    });
+  }
+  return opts.next();
+});
+
 /** Requires owner/admin role in the active organization. */
 export const adminProcedure = protectedProcedure.use(async opts => {
   const { ctx, next } = opts;

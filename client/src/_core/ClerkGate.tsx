@@ -5,6 +5,7 @@ import {
   clerkPublishableKey,
   devAuthEnabled,
 } from "@/lib/auth";
+import { CONTACT_EMAIL } from "@shared/contact";
 import { useTheme } from "@/contexts/ThemeContext";
 
 /**
@@ -22,35 +23,30 @@ export function ClerkGate({ children }: { children: React.ReactNode }) {
 
   if (!clerkConfigured) {
     return (
-      <div className="mkt flex min-h-screen items-center justify-center px-5 py-12 text-center">
+      <div
+        data-product="flow"
+        className="mkt flex min-h-screen items-center justify-center px-5 py-12 text-center"
+      >
         <div className="mkt-panel max-w-[420px] rounded-2xl p-8">
           <h1 className="mkt-display text-[22px] text-[var(--mkt-ink)]">
-            Authentication isn&apos;t configured
+            Sign-in isn&apos;t available right now
           </h1>
           <p className="mt-3 text-[14px] leading-relaxed text-[var(--mkt-ink-subtle)]">
-            Set{" "}
-            <code className="text-[var(--mkt-primary-soft)]">
-              VITE_CLERK_PUBLISHABLE_KEY
-            </code>{" "}
-            (and the server&apos;s{" "}
-            <code className="text-[var(--mkt-primary-soft)]">
-              CLERK_SECRET_KEY
-            </code>
-            ) to enable sign-in. See{" "}
-            <code className="text-[var(--mkt-primary-soft)]">
-              docs/SETUP_GUIDE.md
-            </code>
-            .
+            Email{" "}
+            <a
+              className="text-[var(--mkt-ink)] underline"
+              href={`mailto:${CONTACT_EMAIL}`}
+            >
+              {CONTACT_EMAIL}
+            </a>{" "}
+            and we&apos;ll help.
           </p>
-          <p className="mt-3 text-[13px] leading-relaxed text-[var(--mkt-ink-tertiary)]">
-            Running locally? Set{" "}
-            <code className="text-[var(--mkt-primary-soft)]">DEV_AUTH=1</code>{" "}
-            and{" "}
-            <code className="text-[var(--mkt-primary-soft)]">
-              VITE_DEV_AUTH=1
-            </code>{" "}
-            instead to sign in without Clerk — development only.
-          </p>
+          {import.meta.env.DEV && (
+            <p className="mt-3 text-[13px] leading-relaxed text-[var(--mkt-ink-subtle)]">
+              Set VITE_CLERK_PUBLISHABLE_KEY and CLERK_SECRET_KEY, or DEV_AUTH=1
+              and VITE_DEV_AUTH=1 for local sign-in. See docs/SETUP_GUIDE.md.
+            </p>
+          )}
           <Link
             href="/"
             className="mt-6 inline-block text-[13px] font-medium text-[var(--mkt-primary-hover)] hover:underline"
@@ -70,20 +66,35 @@ export function ClerkGate({ children }: { children: React.ReactNode }) {
         // NOTE: Clerk parses these into color scales, so they must be real
         // color values — CSS var() references break the widget.
         variables: {
-          colorPrimary: "#5e6ad2",
-          colorBackground: isDark ? "#0f1011" : "#ffffff",
-          colorInputBackground: isDark ? "#0f1011" : "#ffffff",
-          colorText: isDark ? "#f7f8f8" : "#0c0d10",
-          colorTextSecondary: isDark ? "#8a8f98" : "#5a5f68",
-          colorInputText: isDark ? "#f7f8f8" : "#0c0d10",
-          colorNeutral: isDark ? "#f7f8f8" : "#0c0d10",
-          borderRadius: "0.625rem",
+          colorPrimary: isDark ? "#3adcc8" : "#0b7f72",
+          colorTextOnPrimaryBackground: isDark ? "#04201c" : "#ffffff",
+          colorBackground: isDark ? "#08090a" : "#fafafa",
+          colorInputBackground: isDark ? "#08090a" : "#ffffff",
+          colorText: isDark ? "#edf0f1" : "#16191b",
+          colorTextSecondary: isDark ? "#9aa1a6" : "#4a5155",
+          colorInputText: isDark ? "#edf0f1" : "#16191b",
+          colorNeutral: isDark ? "#edf0f1" : "#16191b",
+          borderRadius: "0.25rem",
         },
         elements: {
-          card: "bg-transparent shadow-none",
-          rootBox: "w-full",
-          headerTitle: "hidden",
-          headerSubtitle: "hidden",
+          // The page supplies the frame, so the widget must fill it exactly.
+          rootBox: { width: "100%" },
+          cardBox: {
+            width: "100%",
+            maxWidth: "100%",
+            boxShadow: "none",
+            border: "none",
+          },
+          card: {
+            padding: "2px",
+            background: "transparent",
+            boxShadow: "none",
+          },
+          footer: { background: "transparent" },
+          // GitHub's mark is black, so it disappears on the dark canvas.
+          providerIcon__github: { filter: isDark ? "invert(1)" : "none" },
+          headerTitle: { display: "none" },
+          headerSubtitle: { display: "none" },
         },
       }}
     >

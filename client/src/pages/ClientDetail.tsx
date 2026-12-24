@@ -79,10 +79,11 @@ export default function ClientDetailPage() {
 
   return (
     <div className="space-y-6 max-w-4xl">
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <Button
           variant="ghost"
           size="icon"
+          aria-label="Back to clients"
           onClick={() => setLocation("/clients")}
         >
           <ArrowLeft className="h-4 w-4" />
@@ -108,7 +109,7 @@ export default function ClientDetailPage() {
             variant="destructive"
             size="sm"
             onClick={() => {
-              if (confirm("Are you sure you want to delete this client?")) {
+              if (confirm(`Delete ${client.name}? This can't be undone.`)) {
                 deleteClient.mutate({ id: client.id });
               }
             }}

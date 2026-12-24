@@ -12,16 +12,15 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
-import { ArrowLeft, Plus, Trash2 } from "lucide-react";
-import { useState, useMemo } from "react";
+import { ArrowLeft } from "lucide-react";
+import {
+  LineItemsEditor,
+  emptyLine,
+  type LineItemForm,
+} from "@/components/LineItemsEditor";
+import { useEffect, useMemo, useState } from "react";
 import { useLocation } from "wouter";
 import { toast } from "sonner";
-
-interface LineItemForm {
-  description: string;
-  quantity: number;
-  unitPrice: number;
-}
 
 function formatCurrency(value: number): string {
   return new Intl.NumberFormat("en-GB", {
@@ -32,23 +31,38 @@ function formatCurrency(value: number): string {
 
 export default function CreateInvoicePage() {
   const [, setLocation] = useLocation();
-  const { data: clientsData } = trpc.clients.list.useQuery({ limit: 100, offset: 0 });
+  const { data: clientsData } = trpc.clients.list.useQuery({
+    limit: 100,
+    offset: 0,
+  });
 
   const [clientId, setClientId] = useState<string>("");
-  const [issueDate, setIssueDate] = useState(new Date().toISOString().split("T")[0]);
+  const [issueDate, setIssueDate] = useState(
+    new Date().toISOString().split("T")[0]
+  );
   const [dueDate, setDueDate] = useState(() => {
     const d = new Date();
     d.setDate(d.getDate() + 30);
     return d.toISOString().split("T")[0];
   });
-  const [vatRate, setVatRate] = useState(20);
+  const { data: settings } = trpc.organization.settings.useQuery();
+  // Null until the person changes it: the workspace's usual rate applies.
+  const [chosenVatRate, setVatRate] = useState<number | null>(null);
+  const vatRate = chosenVatRate ?? settings?.defaultVatRate ?? 20;
   const [notes, setNotes] = useState("");
-  const [lineItems, setLineItems] = useState<LineItemForm[]>([
-    { description: "", quantity: 1, unitPrice: 0 },
-  ]);
+  // A client's own payment terms set the due date.
+  const terms = clientsData?.items.find(c => c.id === clientId)?.paymentTerms;
+  useEffect(() => {
+    if (!terms || !issueDate) return;
+    const due = new Date(issueDate);
+    due.setUTCDate(due.getUTCDate() + terms);
+    setDueDate(due.toISOString().slice(0, 10));
+  }, [terms, issueDate]);
+  const [lineItems, setLineItems] = useState<LineItemForm[]>([emptyLine()]);
 
   const subtotal = useMemo(
-    () => lineItems.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0),
+    () =>
+      lineItems.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0),
     [lineItems]
   );
   const vatAmount = useMemo(
@@ -62,30 +76,11 @@ export default function CreateInvoicePage() {
 
   const createInvoice = trpc.invoice.create.useMutation({
     onSuccess: data => {
-      toast.success("Invoice created successfully");
+      toast.success("Invoice created");
       setLocation(`/invoices/${data?.id}`);
     },
     onError: err => toast.error(err.message),
   });
-
-  const addLineItem = () => {
-    setLineItems([...lineItems, { description: "", quantity: 1, unitPrice: 0 }]);
-  };
-
-  const removeLineItem = (index: number) => {
-    if (lineItems.length <= 1) return;
-    setLineItems(lineItems.filter((_, i) => i !== index));
-  };
-
-  const updateLineItem = (
-    index: number,
-    field: keyof LineItemForm,
-    value: string | number
-  ) => {
-    const updated = [...lineItems];
-    updated[index] = { ...updated[index], [field]: value };
-    setLineItems(updated);
-  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -104,7 +99,7 @@ export default function CreateInvoicePage() {
       clientId,
       issueDate: new Date(issueDate).getTime(),
       dueDate: new Date(dueDate).getTime(),
-      vatRate,
+      vatRate: chosenVatRate ?? undefined,
       notes: notes || undefined,
       lineItems: validItems.map((item, idx) => ({
         description: item.description,
@@ -128,17 +123,23 @@ export default function CreateInvoicePage() {
           <ArrowLeft className="h-4 w-4" aria-hidden="true" />
         </Button>
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">Create Invoice</h1>
+          <h1 className="text-2xl font-bold tracking-tight">New invoice</h1>
           <p className="text-muted-foreground text-sm mt-1">
-            Fill in the details to create a new invoice
+            It stays a draft until you send it
           </p>
         </div>
       </div>
 
-      <form onSubmit={handleSubmit} aria-label="Create invoice" className="space-y-6">
+      <form
+        onSubmit={handleSubmit}
+        aria-label="Create invoice"
+        className="space-y-6"
+      >
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           <Card>
-            <CardHeader><CardTitle className="text-base">Invoice Details</CardTitle></CardHeader>
+            <CardHeader>
+              <CardTitle className="text-base">Invoice Details</CardTitle>
+            </CardHeader>
             <CardContent className="space-y-4">
               <div className="space-y-2">
                 <Label htmlFor="invoice-client">Client</Label>
@@ -147,6 +148,11 @@ export default function CreateInvoicePage() {
                     <SelectValue placeholder="Select a client" />
                   </SelectTrigger>
                   <SelectContent>
+                    {clientsData?.items.length === 0 && (
+                      <p className="px-2 py-1.5 text-sm text-muted-foreground">
+                        No clients yet
+                      </p>
+                    )}
                     {clientsData?.items.map(c => (
                       <SelectItem key={c.id} value={String(c.id)}>
                         {c.name} {c.company ? `(${c.company})` : ""}
@@ -154,87 +160,107 @@ export default function CreateInvoicePage() {
                     ))}
                   </SelectContent>
                 </Select>
+                <button
+                  type="button"
+                  className="text-xs text-primary underline underline-offset-4"
+                  onClick={() => setLocation("/clients/new")}
+                >
+                  Add a new client
+                </button>
               </div>
 
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
                   <Label htmlFor="issue-date">Issue Date</Label>
-                  <Input id="issue-date" type="date" value={issueDate} onChange={e => setIssueDate(e.target.value)} />
+                  <Input
+                    id="issue-date"
+                    type="date"
+                    required
+                    value={issueDate}
+                    onChange={e => setIssueDate(e.target.value)}
+                  />
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="due-date">Due Date</Label>
-                  <Input id="due-date" type="date" value={dueDate} onChange={e => setDueDate(e.target.value)} />
+                  <Input
+                    id="due-date"
+                    type="date"
+                    required
+                    value={dueDate}
+                    onChange={e => setDueDate(e.target.value)}
+                  />
                 </div>
               </div>
 
               <div className="space-y-2">
                 <Label htmlFor="vat-rate">VAT Rate (%)</Label>
-                <Input id="vat-rate" type="number" value={vatRate} onChange={e => setVatRate(Number(e.target.value))} min={0} max={100} />
+                <Input
+                  id="vat-rate"
+                  type="number"
+                  value={vatRate}
+                  onChange={e => setVatRate(Number(e.target.value))}
+                  min={0}
+                  max={100}
+                  step="0.01"
+                  required
+                />
               </div>
 
               <div className="space-y-2">
                 <Label htmlFor="invoice-notes">Notes</Label>
-                <Textarea id="invoice-notes" value={notes} onChange={e => setNotes(e.target.value)} placeholder="Additional notes..." rows={3} />
+                <Textarea
+                  id="invoice-notes"
+                  value={notes}
+                  onChange={e => setNotes(e.target.value)}
+                  placeholder="Additional notes..."
+                  rows={3}
+                />
               </div>
             </CardContent>
           </Card>
 
           <Card>
-            <CardHeader><CardTitle className="text-base">Summary</CardTitle></CardHeader>
-            <CardContent className="space-y-3" aria-live="polite" aria-atomic="true">
-              <div className="flex justify-between text-sm"><span className="text-muted-foreground">Subtotal</span><span className="font-mono">{formatCurrency(subtotal)}</span></div>
-              <div className="flex justify-between text-sm"><span className="text-muted-foreground">VAT ({vatRate}%)</span><span className="font-mono">{formatCurrency(vatAmount)}</span></div>
+            <CardHeader>
+              <CardTitle className="text-base">Summary</CardTitle>
+            </CardHeader>
+            <CardContent
+              className="space-y-3"
+              aria-live="polite"
+              aria-atomic="true"
+            >
+              <div className="flex justify-between text-sm">
+                <span className="text-muted-foreground">Subtotal</span>
+                <span className="font-mono">{formatCurrency(subtotal)}</span>
+              </div>
+              <div className="flex justify-between text-sm">
+                <span className="text-muted-foreground">VAT ({vatRate}%)</span>
+                <span className="font-mono">{formatCurrency(vatAmount)}</span>
+              </div>
               <Separator />
-              <div className="flex justify-between text-lg font-bold"><span>Total</span><span className="font-mono">{formatCurrency(total)}</span></div>
+              <div className="flex justify-between text-lg font-bold">
+                <span>Total</span>
+                <span className="font-mono">{formatCurrency(total)}</span>
+              </div>
             </CardContent>
           </Card>
         </div>
 
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between">
-            <CardTitle className="text-base">Line Items</CardTitle>
-            <Button type="button" variant="outline" size="sm" onClick={addLineItem}>
-              <Plus className="h-4 w-4 mr-1.5" aria-hidden="true" />
-              Add Item
-            </Button>
-          </CardHeader>
-          <CardContent>
-            <div className="space-y-3">
-              <div className="grid grid-cols-12 gap-3 text-xs font-medium text-muted-foreground uppercase tracking-wider" aria-hidden="true">
-                <div className="col-span-5">Description</div><div className="col-span-2">Quantity</div><div className="col-span-2">Unit Price</div><div className="col-span-2 text-right">Amount</div><div className="col-span-1" />
-              </div>
-              {lineItems.map((item, idx) => (
-                <div key={idx} className="grid grid-cols-12 gap-3 items-center" aria-label={`Line item ${idx + 1}`}>
-                  <div className="col-span-5">
-                    <Label htmlFor={`line-description-${idx}`} className="sr-only">Description for line item {idx + 1}</Label>
-                    <Input id={`line-description-${idx}`} aria-label={`Description for line item ${idx + 1}`} placeholder="Description" value={item.description} onChange={e => updateLineItem(idx, "description", e.target.value)} />
-                  </div>
-                  <div className="col-span-2">
-                    <Label htmlFor={`line-quantity-${idx}`} className="sr-only">Quantity for line item {idx + 1}</Label>
-                    <Input id={`line-quantity-${idx}`} aria-label={`Quantity for line item ${idx + 1}`} type="number" value={item.quantity} onChange={e => updateLineItem(idx, "quantity", Number(e.target.value))} min={0} step="0.01" />
-                  </div>
-                  <div className="col-span-2">
-                    <Label htmlFor={`line-price-${idx}`} className="sr-only">Unit price for line item {idx + 1}</Label>
-                    <Input id={`line-price-${idx}`} aria-label={`Unit price for line item ${idx + 1}`} type="number" value={item.unitPrice} onChange={e => updateLineItem(idx, "unitPrice", Number(e.target.value))} min={0} step="0.01" />
-                  </div>
-                  <div className="col-span-2 text-right font-mono text-sm font-medium" aria-label={`Amount ${formatCurrency(item.quantity * item.unitPrice)}`}>
-                    {formatCurrency(item.quantity * item.unitPrice)}
-                  </div>
-                  <div className="col-span-1 flex justify-end">
-                    <Button type="button" variant="ghost" size="icon" aria-label={`Remove line item ${idx + 1}`} onClick={() => removeLineItem(idx)} disabled={lineItems.length <= 1} className="h-8 w-8 text-muted-foreground hover:text-destructive">
-                      <Trash2 className="h-4 w-4" aria-hidden="true" />
-                    </Button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </CardContent>
-        </Card>
+        <LineItemsEditor items={lineItems} onChange={setLineItems} />
 
         <div className="flex justify-end gap-3">
-          <Button type="button" variant="outline" onClick={() => setLocation("/invoices")}>Cancel</Button>
-          <Button type="submit" disabled={createInvoice.isPending} aria-busy={createInvoice.isPending}>
-            {createInvoice.isPending ? "Creating…" : "Create Invoice"}
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setLocation("/invoices")}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="submit"
+            disabled={createInvoice.isPending}
+            aria-busy={createInvoice.isPending}
+          >
+            {createInvoice.isPending ? "Creating…" : "Create invoice"}
           </Button>
         </div>
       </form>

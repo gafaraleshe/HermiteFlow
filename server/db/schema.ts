@@ -97,6 +97,10 @@ export const organizations = pgTable(
     defaultVatRate: numeric("default_vat_rate", { precision: 5, scale: 2 })
       .default("20.00")
       .notNull(),
+    // Printed on invoices: who is billing, and how to pay them.
+    address: text("address"),
+    vatNumber: varchar("vat_number", { length: 32 }),
+    paymentDetails: text("payment_details"),
     // running counter used to mint sequential invoice numbers per org
     invoiceSeq: integer("invoice_seq").default(0).notNull(),
     ...timestamps,

@@ -1,10 +1,20 @@
-import { storagePut } from "./storage";
-import { nanoid } from "nanoid";
+/**
+ * Renders an invoice as a real PDF, in memory. Nothing is uploaded: the file is
+ * attached to the invoice email or streamed to the person who asked for it.
+ *
+ * The standalone build of pdfkit has its font metrics inlined, so it works in
+ * a serverless bundle with no data files to trace.
+ */
+// @ts-expect-error — the standalone build ships no type declarations.
+import PDFDocumentImpl from "pdfkit/js/pdfkit.standalone.js";
+import type PDFKit from "pdfkit";
 
-interface InvoiceForPdf {
-  id: string;
+const PDFDocument = PDFDocumentImpl as unknown as typeof PDFKit;
+
+export interface InvoiceForPdf {
   number: string;
   status: string;
+  currency: string;
   issueDate: string;
   dueDate: string;
   subtotal: string;
@@ -20,190 +30,286 @@ interface InvoiceForPdf {
   clientCity?: string | null;
   clientPostcode?: string | null;
   clientCountry?: string | null;
-  lineItems: Array<{
+  lineItems: {
     description: string;
     quantity: string;
     unitPrice: string;
     amount: string;
-  }>;
+  }[];
 }
 
-function formatCurrency(value: string | number): string {
-  const num = typeof value === "string" ? parseFloat(value) : value;
-  return new Intl.NumberFormat("en-GB", {
-    style: "currency",
-    currency: "GBP",
-  }).format(num);
+export interface Seller {
+  name: string;
+  address?: string | null;
+  billingEmail?: string | null;
+  vatNumber?: string | null;
+  paymentDetails?: string | null;
 }
 
-function formatDate(date: string | Date): string {
+export function formatMoney(value: string | number, currency = "GBP"): string {
+  return new Intl.NumberFormat("en-GB", { style: "currency", currency }).format(
+    Number(value)
+  );
+}
+
+export function formatDate(date: string | Date): string {
   return new Intl.DateTimeFormat("en-GB", {
     day: "2-digit",
     month: "long",
     year: "numeric",
+    timeZone: "UTC",
   }).format(new Date(date));
 }
 
-function generateInvoiceHtml(invoice: InvoiceForPdf): string {
-  const lineItemsHtml = invoice.lineItems
-    .map(
-      item => `
-    <tr>
-      <td style="padding: 12px 16px; border-bottom: 1px solid #e5e7eb; font-size: 14px; color: #374151;">${item.description}</td>
-      <td style="padding: 12px 16px; border-bottom: 1px solid #e5e7eb; font-size: 14px; color: #374151; text-align: center;">${Number(item.quantity).toFixed(2)}</td>
-      <td style="padding: 12px 16px; border-bottom: 1px solid #e5e7eb; font-size: 14px; color: #374151; text-align: right;">${formatCurrency(item.unitPrice)}</td>
-      <td style="padding: 12px 16px; border-bottom: 1px solid #e5e7eb; font-size: 14px; color: #374151; text-align: right; font-weight: 500;">${formatCurrency(item.amount)}</td>
-    </tr>`
-    )
+const WIN_ANSI_EXTRA = "€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ";
+
+/**
+ * The PDF's built-in Helvetica covers Western European characters. Anything
+ * else falls back to its unaccented letter (Ọ → O) instead of printing garbage.
+ */
+export function printable(text: string): string {
+  return Array.from(text.normalize("NFC"))
+    .map(ch => {
+      const ok = (c: string) =>
+        c === "\n" ||
+        /[\x20-\x7e\xa0-\xff]/.test(c) ||
+        WIN_ANSI_EXTRA.includes(c);
+      if (ok(ch)) return ch;
+      if (/\s/.test(ch)) return " ";
+      const base = ch.normalize("NFD").replace(/\p{M}/gu, "");
+      if (base && Array.from(base).every(ok)) return base;
+      return /\p{M}/u.test(ch) ? "" : "?";
+    })
     .join("");
-
-  const clientAddress = [
-    invoice.clientAddressLine1,
-    invoice.clientAddressLine2,
-    invoice.clientCity,
-    invoice.clientPostcode,
-    invoice.clientCountry,
-  ]
-    .filter(Boolean)
-    .join("<br/>");
-
-  const statusColor =
-    invoice.status === "paid"
-      ? "#059669"
-      : invoice.status === "overdue"
-        ? "#dc2626"
-        : invoice.status === "sent"
-          ? "#2563eb"
-          : "#6b7280";
-
-  return `<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <style>
-    body { font-family: 'Helvetica Neue', Arial, sans-serif; margin: 0; padding: 40px; color: #111827; }
-    .invoice-container { max-width: 800px; margin: 0 auto; }
-    .header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 48px; }
-    .brand { font-size: 28px; font-weight: 700; color: #1e40af; letter-spacing: -0.5px; }
-    .invoice-meta { text-align: right; }
-    .invoice-number { font-size: 24px; font-weight: 700; color: #111827; margin-bottom: 8px; }
-    .status-badge { display: inline-block; padding: 4px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; }
-    .addresses { display: flex; justify-content: space-between; margin-bottom: 40px; }
-    .address-block h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #6b7280; margin: 0 0 8px; }
-    .address-block p { font-size: 14px; line-height: 1.6; color: #374151; margin: 0; }
-    .dates { display: flex; gap: 48px; margin-bottom: 40px; padding: 16px 20px; background: #f9fafb; border-radius: 8px; }
-    .date-item label { font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #6b7280; display: block; margin-bottom: 4px; }
-    .date-item span { font-size: 14px; font-weight: 500; color: #111827; }
-    table { width: 100%; border-collapse: collapse; margin-bottom: 32px; }
-    thead th { padding: 12px 16px; text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #6b7280; border-bottom: 2px solid #e5e7eb; font-weight: 600; }
-    .totals { display: flex; justify-content: flex-end; }
-    .totals-table { width: 300px; }
-    .totals-row { display: flex; justify-content: space-between; padding: 8px 0; font-size: 14px; color: #374151; }
-    .totals-row.total { border-top: 2px solid #111827; padding-top: 12px; margin-top: 4px; font-size: 18px; font-weight: 700; color: #111827; }
-    .notes { margin-top: 40px; padding: 20px; background: #f9fafb; border-radius: 8px; }
-    .notes h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 1px; color: #6b7280; margin: 0 0 8px; }
-    .notes p { font-size: 14px; color: #374151; line-height: 1.6; margin: 0; }
-    .footer { margin-top: 60px; padding-top: 20px; border-top: 1px solid #e5e7eb; text-align: center; font-size: 12px; color: #9ca3af; }
-  </style>
-</head>
-<body>
-  <div class="invoice-container">
-    <div class="header">
-      <div class="brand">HermiteFlow</div>
-      <div class="invoice-meta">
-        <div class="invoice-number">${invoice.number}</div>
-        <span class="status-badge" style="background: ${statusColor}15; color: ${statusColor};">${invoice.status.toUpperCase()}</span>
-      </div>
-    </div>
-
-    <div class="addresses">
-      <div class="address-block">
-        <h3>Bill To</h3>
-        <p>
-          <strong>${invoice.clientName || "—"}</strong><br/>
-          ${invoice.clientCompany ? `${invoice.clientCompany}<br/>` : ""}
-          ${clientAddress || "—"}<br/>
-          ${invoice.clientEmail || ""}
-        </p>
-      </div>
-    </div>
-
-    <div class="dates">
-      <div class="date-item">
-        <label>Issue Date</label>
-        <span>${formatDate(invoice.issueDate)}</span>
-      </div>
-      <div class="date-item">
-        <label>Due Date</label>
-        <span>${formatDate(invoice.dueDate)}</span>
-      </div>
-      <div class="date-item">
-        <label>VAT Rate</label>
-        <span>${Number(invoice.taxRate).toFixed(0)}%</span>
-      </div>
-    </div>
-
-    <table>
-      <thead>
-        <tr>
-          <th>Description</th>
-          <th style="text-align: center;">Qty</th>
-          <th style="text-align: right;">Unit Price</th>
-          <th style="text-align: right;">Amount</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${lineItemsHtml}
-      </tbody>
-    </table>
-
-    <div class="totals">
-      <div class="totals-table">
-        <div class="totals-row">
-          <span>Subtotal</span>
-          <span>${formatCurrency(invoice.subtotal)}</span>
-        </div>
-        <div class="totals-row">
-          <span>VAT (${Number(invoice.taxRate).toFixed(0)}%)</span>
-          <span>${formatCurrency(invoice.taxAmount)}</span>
-        </div>
-        <div class="totals-row total">
-          <span>Total</span>
-          <span>${formatCurrency(invoice.total)}</span>
-        </div>
-      </div>
-    </div>
-
-    ${
-      invoice.notes
-        ? `<div class="notes">
-      <h3>Notes</h3>
-      <p>${invoice.notes}</p>
-    </div>`
-        : ""
-    }
-
-    <div class="footer">
-      Generated by HermiteFlow &mdash; ${formatDate(new Date())}
-    </div>
-  </div>
-</body>
-</html>`;
 }
 
-export async function generateInvoicePdf(
-  invoice: InvoiceForPdf
-): Promise<{ pdfPath: string }> {
-  const html = generateInvoiceHtml(invoice);
+export const invoiceFilename = (number: string) =>
+  `${number.replace(/[^\w.-]+/g, "-")}.pdf`;
 
-  // Use the built-in Forge API to convert HTML to PDF
-  const { ENV } = await import("./_core/env");
+const INK = "#111827";
+const BODY = "#374151";
+const MUTED = "#6b7280";
+const RULE = "#e5e7eb";
 
-  // Try using a simple HTML-to-PDF approach via the server
-  // We'll store the HTML as a styled document and use it as the PDF representation
-  const pdfKey = `invoices/${invoice.number}-${nanoid(8)}.html`;
+export function renderInvoicePdf(
+  invoice: InvoiceForPdf,
+  seller: Seller
+): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const doc = new PDFDocument({
+      size: "A4",
+      margin: 50,
+      info: {
+        Title: `Invoice ${invoice.number}`,
+        Author: printable(seller.name),
+      },
+    });
+    const chunks: Uint8Array[] = [];
+    doc.on("data", (c: Uint8Array) => chunks.push(c));
+    doc.on("end", () => resolve(Buffer.concat(chunks)));
+    doc.on("error", reject);
 
-  const { url } = await storagePut(pdfKey, html, "text/html");
+    const money = (v: string | number) =>
+      printable(formatMoney(v, invoice.currency));
+    const L = 50;
+    const R = doc.page.width - 50;
+    const W = R - L;
+    const bottom = () => doc.page.height - 60;
+    const text = (
+      s: string,
+      x: number,
+      y: number,
+      o: PDFKit.Mixins.TextOptions & {
+        size?: number;
+        color?: string;
+        bold?: boolean;
+      } = {}
+    ) => {
+      const { size = 10, color = BODY, bold = false, ...rest } = o;
+      doc
+        .font(bold ? "Helvetica-Bold" : "Helvetica")
+        .fontSize(size)
+        .fillColor(color)
+        .text(printable(s), x, y, { lineGap: 2, ...rest });
+      return doc.y;
+    };
+    const rule = (y: number, color = RULE) =>
+      doc.moveTo(L, y).lineTo(R, y).lineWidth(1).strokeColor(color).stroke();
 
-  return { pdfPath: url };
+    // Header: seller on the left, invoice number on the right.
+    const half = W / 2 - 15;
+    const rightX = L + W / 2 + 15;
+    let leftY = text(seller.name, L, 50, {
+      size: 18,
+      color: INK,
+      bold: true,
+      width: half,
+    });
+    const sellerLines = [
+      seller.address,
+      seller.billingEmail,
+      seller.vatNumber ? `VAT no. ${seller.vatNumber}` : null,
+    ].filter(Boolean) as string[];
+    if (sellerLines.length)
+      leftY = text(sellerLines.join("\n"), L, leftY + 4, { width: half });
+    let rightY = text("INVOICE", rightX, 50, {
+      size: 10,
+      color: MUTED,
+      width: half,
+      align: "right",
+    });
+    rightY = text(invoice.number, rightX, rightY + 2, {
+      size: 16,
+      color: INK,
+      bold: true,
+      width: half,
+      align: "right",
+    });
+    if (invoice.status === "paid")
+      rightY = text("PAID", rightX, rightY + 2, {
+        size: 11,
+        color: "#047857",
+        bold: true,
+        width: half,
+        align: "right",
+      });
+
+    // Bill to, and dates.
+    let y = Math.max(leftY, rightY) + 24;
+    rule(y);
+    y += 16;
+    text("BILL TO", L, y, { size: 8, color: MUTED });
+    const billTo = [
+      invoice.clientCompany,
+      invoice.clientAddressLine1,
+      invoice.clientAddressLine2,
+      [invoice.clientCity, invoice.clientPostcode].filter(Boolean).join(" "),
+      invoice.clientCountry,
+      invoice.clientEmail,
+    ].filter(Boolean) as string[];
+    let billY = text(invoice.clientName || "Client", L, y + 14, {
+      color: INK,
+      bold: true,
+      width: half,
+    });
+    if (billTo.length)
+      billY = text(billTo.join("\n"), L, billY + 1, { width: half });
+    let dateY = y;
+    for (const [label, value] of [
+      ["Issue date", formatDate(invoice.issueDate)],
+      ["Due date", formatDate(invoice.dueDate)],
+    ]) {
+      text(label, rightX, dateY, { color: MUTED });
+      dateY =
+        text(value, rightX, dateY, {
+          color: INK,
+          width: half,
+          align: "right",
+        }) + 4;
+    }
+    y = Math.max(billY, dateY) + 24;
+
+    // Line items.
+    const cols = { qty: R - 250, price: R - 185, amount: R - 90 };
+    const head = () => {
+      text("DESCRIPTION", L, y, { size: 8, color: MUTED });
+      text("QTY", cols.qty, y, {
+        size: 8,
+        color: MUTED,
+        width: 50,
+        align: "right",
+      });
+      text("UNIT PRICE", cols.price, y, {
+        size: 8,
+        color: MUTED,
+        width: 85,
+        align: "right",
+      });
+      text("AMOUNT", cols.amount, y, {
+        size: 8,
+        color: MUTED,
+        width: 90,
+        align: "right",
+      });
+      y += 15;
+      rule(y, INK);
+      y += 9;
+    };
+    head();
+    for (const item of invoice.lineItems) {
+      const descWidth = cols.qty - L - 10;
+      doc.font("Helvetica").fontSize(10);
+      const h = doc.heightOfString(printable(item.description), {
+        width: descWidth,
+        lineGap: 2,
+      });
+      if (y + h > bottom()) {
+        doc.addPage();
+        y = 50;
+        head();
+      }
+      text(item.description, L, y, { color: INK, width: descWidth });
+      text(String(Number(item.quantity)), cols.qty, y, {
+        width: 50,
+        align: "right",
+      });
+      text(money(item.unitPrice), cols.price, y, { width: 85, align: "right" });
+      text(money(item.amount), cols.amount, y, {
+        color: INK,
+        width: 90,
+        align: "right",
+      });
+      y += h + 8;
+      rule(y);
+      y += 9;
+    }
+
+    // Totals.
+    if (y + 80 > bottom()) {
+      doc.addPage();
+      y = 50;
+    }
+    y += 6;
+    const total = (label: string, value: string, strong = false) => {
+      const o = {
+        size: strong ? 13 : 10,
+        color: strong ? INK : BODY,
+        bold: strong,
+      };
+      text(label, R - 230, y, o);
+      text(value, R - 130, y, { ...o, width: 130, align: "right" });
+      y += strong ? 24 : 18;
+    };
+    total("Subtotal", money(invoice.subtotal));
+    if (Number(invoice.taxRate) > 0)
+      total(`VAT (${Number(invoice.taxRate)}%)`, money(invoice.taxAmount));
+    doc
+      .moveTo(R - 230, y)
+      .lineTo(R, y)
+      .lineWidth(1)
+      .strokeColor(INK)
+      .stroke();
+    y += 9;
+    total(
+      invoice.status === "paid" ? "Total paid" : "Total due",
+      money(invoice.total),
+      true
+    );
+
+    // Payment details and notes flow, and may continue onto another page.
+    for (const [label, value] of [
+      ["HOW TO PAY", invoice.status === "paid" ? null : seller.paymentDetails],
+      ["NOTES", invoice.notes],
+    ] as const) {
+      if (!value?.trim()) continue;
+      if (y + 60 > bottom()) {
+        doc.addPage();
+        y = 50;
+      }
+      y += 10;
+      text(label, L, y, { size: 8, color: MUTED });
+      y = text(value, L, y + 14, { width: W }) + 6;
+    }
+    doc.end();
+  });
 }

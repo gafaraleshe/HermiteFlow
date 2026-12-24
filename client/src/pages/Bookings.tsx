@@ -26,8 +26,12 @@ import {
   FileText,
   ArrowRight,
   Mail,
+  Plus,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { Pager, PAGE_SIZE } from "@/components/Pager";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { useEffect, useMemo, useState } from "react";
 import { useLocation } from "wouter";
 import { toast } from "sonner";
 
@@ -111,12 +115,15 @@ export default function BookingsPage() {
   const [, setLocation] = useLocation();
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState<"all" | Status>("all");
+  const [offset, setOffset] = useState(0);
+  useEffect(() => setOffset(0), [search, status]);
+  const [adding, setAdding] = useState(false);
   const [convertFor, setConvertFor] = useState<Booking | null>(null);
   const utils = trpc.useUtils();
 
   const queryInput = useMemo(
-    () => ({ search: search || undefined, status, limit: 100, offset: 0 }),
-    [search, status]
+    () => ({ search: search || undefined, status, limit: PAGE_SIZE, offset }),
+    [search, status, offset]
   );
 
   const { data, isLoading } = trpc.booking.list.useQuery(queryInput);
@@ -143,17 +150,23 @@ export default function BookingsPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Bookings</h1>
           <p className="text-muted-foreground text-sm mt-1">
-            Your CRM pipeline — enquiries from your booking sites, ready to
-            quote and invoice.
+            Enquiries, from first message to finished job
           </p>
         </div>
+        <Button size="sm" onClick={() => setAdding(true)}>
+          <Plus className="mr-1.5 h-4 w-4" />
+          Add booking
+        </Button>
       </div>
 
       {/* Pipeline stats */}
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
         <StatTile label="Total" value={String(stats?.total ?? 0)} />
         <StatTile label="New" value={String(stats?.newCount ?? 0)} />
-        <StatTile label="Confirmed" value={String(stats?.confirmedCount ?? 0)} />
+        <StatTile
+          label="Confirmed"
+          value={String(stats?.confirmedCount ?? 0)}
+        />
         <StatTile
           label="Pipeline value"
           value={money(stats?.pipelineValue ?? 0)}
@@ -165,7 +178,8 @@ export default function BookingsPage() {
         <div className="relative max-w-sm flex-1">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
           <Input
-            placeholder="Search bookings..."
+            aria-label="Search bookings"
+            placeholder="Name, email or service"
             value={search}
             onChange={e => setSearch(e.target.value)}
             className="pl-9"
@@ -201,8 +215,7 @@ export default function BookingsPage() {
               <CalendarCheck className="mx-auto mb-3 h-10 w-10 opacity-40" />
               <p className="text-sm font-medium">No bookings yet</p>
               <p className="mt-1 text-xs">
-                Connect a booking site on the Integrations page and enquiries
-                will land here automatically.
+                Add one, or connect your booking site under Integrations.
               </p>
             </div>
           ) : (
@@ -263,7 +276,12 @@ export default function BookingsPage() {
                       <td className="px-4 py-3 text-right">
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
-                            <Button variant="ghost" size="icon" className="h-8 w-8">
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-8 w-8"
+                              aria-label={`Actions for ${b.name}`}
+                            >
                               <MoreHorizontal className="h-4 w-4" />
                             </Button>
                           </DropdownMenuTrigger>
@@ -278,7 +296,9 @@ export default function BookingsPage() {
                                 View invoice
                               </DropdownMenuItem>
                             ) : (
-                              <DropdownMenuItem onClick={() => setConvertFor(b)}>
+                              <DropdownMenuItem
+                                onClick={() => setConvertFor(b)}
+                              >
                                 <ArrowRight className="mr-2 h-4 w-4" />
                                 Convert to invoice
                               </DropdownMenuItem>
@@ -303,9 +323,19 @@ export default function BookingsPage() {
               </table>
             </div>
           )}
+          <Pager
+            offset={offset}
+            total={data?.total ?? 0}
+            onChange={setOffset}
+          />
         </CardContent>
       </Card>
 
+      <AddBookingDialog
+        open={adding}
+        onClose={() => setAdding(false)}
+        onDone={invalidate}
+      />
       <ConvertDialog
         booking={convertFor}
         onClose={() => setConvertFor(null)}
@@ -338,6 +368,97 @@ function FilterChip({
   );
 }
 
+function AddBookingDialog({
+  open,
+  onClose,
+  onDone,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const create = trpc.booking.create.useMutation({
+    onSuccess: () => {
+      toast.success("Booking added");
+      onDone();
+      onClose();
+    },
+    onError: err => toast.error(err.message),
+  });
+  return (
+    <Dialog open={open} onOpenChange={o => !o && onClose()}>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>Add booking</DialogTitle>
+          <DialogDescription>
+            For enquiries that reach you by phone, email or in person.
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          className="space-y-4"
+          onSubmit={e => {
+            e.preventDefault();
+            const f = new FormData(e.currentTarget);
+            const text = (key: string) =>
+              String(f.get(key) ?? "").trim() || undefined;
+            create.mutate({
+              name: text("name") ?? "",
+              email: text("email") ?? "",
+              phone: text("phone"),
+              serviceType: text("serviceType"),
+              eventDate: text("eventDate"),
+              location: text("location"),
+              amount: text("amount") ? Number(text("amount")) : undefined,
+              message: text("message"),
+              source: "manual",
+            });
+          }}
+        >
+          <div className="grid gap-4 sm:grid-cols-2">
+            {(
+              [
+                ["name", "Name", { required: true, maxLength: 255 }],
+                ["email", "Email", { required: true, type: "email" }],
+                ["phone", "Phone", { type: "tel", maxLength: 50 }],
+                ["serviceType", "Service", { maxLength: 120 }],
+                ["eventDate", "Date", { type: "date" }],
+                ["location", "Location", { maxLength: 255 }],
+                [
+                  "amount",
+                  "Quote before VAT (£)",
+                  { type: "number", min: 0, step: "0.01" },
+                ],
+              ] as const
+            ).map(([key, label, props]) => (
+              <div key={key} className="space-y-1.5">
+                <Label htmlFor={`booking-${key}`}>{label}</Label>
+                <Input id={`booking-${key}`} name={key} {...props} />
+              </div>
+            ))}
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="booking-message">Notes</Label>
+            <Textarea
+              id="booking-message"
+              name="message"
+              rows={3}
+              maxLength={8000}
+            />
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={create.isPending}>
+              {create.isPending ? "Adding…" : "Add booking"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function ConvertDialog({
   booking,
   onClose,
@@ -353,11 +474,15 @@ function ConvertDialog({
 
   const convert = trpc.booking.convertToInvoice.useMutation({
     onSuccess: res => {
-      toast.success(
-        res.emailed
-          ? "Invoice created and emailed to the customer"
-          : "Invoice created"
-      );
+      if (res.emailError)
+        toast.warning(`Invoice created, but not emailed. ${res.emailError}`);
+      else
+        toast.success(
+          res.emailed
+            ? "Invoice created and emailed to the customer"
+            : "Invoice created"
+        );
+      setAmount("");
       onDone();
       onClose();
       if (res.invoice?.id) setLocation(`/invoices/${res.invoice.id}`);

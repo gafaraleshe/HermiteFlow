@@ -1,116 +1,125 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { Link, useLocation } from "wouter";
 import { SignIn, SignUp, useAuth } from "@clerk/clerk-react";
+import { Check } from "lucide-react";
+import { HermiteMark } from "@/brand/HermiteMark";
+import { ThemeToggle } from "@/components/ThemeToggle";
 import { devAuthEnabled } from "@/lib/auth";
 import { DevSignIn } from "@/_core/DevSignIn";
+import { FREE_CLIENT_LIMIT, FREE_INVOICES_PER_MONTH } from "@shared/plans";
 
 type Mode = "signin" | "signup";
 
-/** Shared chrome so both sign-in paths look identical. */
-function LoginShell({
-  title,
-  subtitle,
+const COPY = {
+  signin: {
+    title: "Welcome back",
+    subtitle: "Sign in to your workspace.",
+  },
+  signup: {
+    title: "Create your account",
+    subtitle: "Free to start. No card needed.",
+  },
+};
+
+const POINTS = [
+  "VAT, totals and invoice numbers worked out for you",
+  "Invoices emailed with a PDF and your payment details",
+  "Enquiries from your booking site turned into invoices",
+];
+
+export function LoginShell({
+  mode,
   children,
-  footer,
 }: {
-  title: string;
-  subtitle: string;
+  mode: Mode;
   children: React.ReactNode;
-  footer?: React.ReactNode;
 }) {
   return (
-    <div className="mkt flex min-h-screen items-center justify-center px-5 py-12">
-      <div className="mkt-grid-bg pointer-events-none fixed inset-0 opacity-40" />
-      <div className="relative w-full max-w-[400px]">
-        <Link
-          href="/"
-          className="mb-8 flex items-center justify-center gap-2 text-[16px] font-semibold tracking-tight text-[var(--mkt-ink)]"
-        >
-          <span className="flex h-7 w-7 items-center justify-center rounded-md bg-[var(--mkt-primary)] text-[14px] font-bold text-white">
-            I
-          </span>
-          HermiteFlow
-        </Link>
-
-        <div className="mkt-panel rounded-2xl p-7">
-          <h1 className="mkt-display text-[24px] text-[var(--mkt-ink)]">
-            {title}
-          </h1>
-          <p className="mt-1.5 text-[14px] text-[var(--mkt-ink-subtle)]">
-            {subtitle}
-          </p>
-
-          <div className="mt-6">{children}</div>
-
-          {footer}
+    <div
+      className="mkt grid min-h-screen lg:grid-cols-[1fr_1.1fr]"
+      data-product="flow"
+    >
+      <main className="flex min-w-0 flex-col px-5 py-6 sm:px-10">
+        <div className="flex items-center justify-between">
+          <Link
+            href="/"
+            className="flex items-center gap-[11px] text-[19px] font-semibold tracking-[-0.035em] text-[var(--mkt-ink)]"
+          >
+            <HermiteMark size={22} product="flow" title="HermiteFlow" />
+            <span>
+              Hermite<span className="text-[var(--accent)]">Flow</span>
+            </span>
+          </Link>
+          <ThemeToggle className="text-[var(--mkt-ink-subtle)] hover:bg-[var(--mkt-surface-3)] hover:text-[var(--mkt-ink)]" />
         </div>
-
-        <p className="mt-6 text-center text-[12px] text-[var(--mkt-ink-tertiary)]">
-          <Link href="/" className="hover:text-[var(--mkt-ink-muted)]">
-            ← Back to home
+        <div className="mx-auto flex w-full max-w-[400px] flex-1 flex-col justify-center py-10">
+          <h1 className="mkt-display text-[32px] text-[var(--mkt-ink)]">
+            {COPY[mode].title}
+          </h1>
+          <p className="mt-2 text-[15px] text-[var(--mkt-ink-subtle)]">
+            {COPY[mode].subtitle}
+          </p>
+          <div className="mt-8 min-w-0">{children}</div>
+        </div>
+        <p className="text-[13px] text-[var(--mkt-ink-subtle)]">
+          Trouble signing in?{" "}
+          <Link
+            href="/contact"
+            className="text-[var(--mkt-ink)] underline underline-offset-4"
+          >
+            Contact us
           </Link>
         </p>
-      </div>
+      </main>
+      <aside className="hidden flex-col justify-center border-l border-[var(--mkt-hairline)] bg-[var(--mkt-surface-1)] px-16 lg:flex">
+        <h2 className="mkt-display max-w-[16ch] text-[40px] text-[var(--mkt-ink)]">
+          Turn the booking into a paid invoice.
+        </h2>
+        <ul className="mt-8 space-y-4">
+          {POINTS.map(point => (
+            <li
+              key={point}
+              className="flex gap-3 text-[15px] text-[var(--mkt-ink-muted)]"
+            >
+              <Check className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" />
+              {point}
+            </li>
+          ))}
+        </ul>
+        <p className="mt-10 border-t border-[var(--mkt-hairline)] pt-6 text-[13px] text-[var(--mkt-ink-subtle)]">
+          Free for up to {FREE_CLIENT_LIMIT} clients and{" "}
+          {FREE_INVOICES_PER_MONTH} invoices a month.
+        </p>
+      </aside>
     </div>
   );
 }
 
-function ClerkLogin() {
+function ClerkLogin({ mode }: { mode: Mode }) {
   const [, setLocation] = useLocation();
   const { isLoaded, isSignedIn } = useAuth();
-  const [mode, setMode] = useState<Mode>("signin");
 
-  // If already signed in, go straight to the dashboard.
   useEffect(() => {
     if (isLoaded && isSignedIn) setLocation("/dashboard");
   }, [isLoaded, isSignedIn, setLocation]);
 
+  const shared = {
+    routing: "virtual",
+    fallbackRedirectUrl: "/dashboard",
+    signInUrl: "/login",
+    signUpUrl: "/signup",
+  } as const;
   return (
-    <LoginShell
-      title={mode === "signin" ? "Welcome back" : "Create your account"}
-      subtitle={
-        mode === "signin"
-          ? "Sign in to your HermiteFlow workspace."
-          : "Start invoicing in under two minutes."
-      }
-      footer={
-        <p className="mt-5 text-center text-[13px] text-[var(--mkt-ink-subtle)]">
-          {mode === "signin"
-            ? "New to HermiteFlow?"
-            : "Already have an account?"}{" "}
-          <button
-            onClick={() => setMode(mode === "signin" ? "signup" : "signin")}
-            className="font-medium text-[var(--mkt-primary-hover)] hover:underline"
-          >
-            {mode === "signin" ? "Create an account" : "Sign in"}
-          </button>
-        </p>
-      }
-    >
-      {mode === "signin" ? (
-        <SignIn
-          routing="virtual"
-          signUpUrl="/login"
-          fallbackRedirectUrl="/dashboard"
-        />
-      ) : (
-        <SignUp
-          routing="virtual"
-          signInUrl="/login"
-          fallbackRedirectUrl="/dashboard"
-        />
+    <LoginShell mode={mode}>
+      {!isLoaded && (
+        <div
+          role="status"
+          className="h-64 animate-pulse rounded-lg bg-[var(--mkt-surface-2)]"
+        >
+          <span className="sr-only">Loading sign-in</span>
+        </div>
       )}
-    </LoginShell>
-  );
-}
-
-function DevLogin() {
-  return (
-    <LoginShell
-      title="Welcome back"
-      subtitle="Sign in to your HermiteFlow workspace."
-    >
-      <DevSignIn />
+      {mode === "signin" ? <SignIn {...shared} /> : <SignUp {...shared} />}
     </LoginShell>
   );
 }
@@ -120,6 +129,12 @@ function DevLogin() {
  * runtime. ClerkLogin calls Clerk hooks and so must not mount when Clerk has no
  * provider (see ClerkGate) — hence two components rather than one with a branch.
  */
-export default function Login() {
-  return devAuthEnabled ? <DevLogin /> : <ClerkLogin />;
+export default function Login({ mode = "signin" }: { mode?: Mode }) {
+  return devAuthEnabled ? (
+    <LoginShell mode={mode}>
+      <DevSignIn />
+    </LoginShell>
+  ) : (
+    <ClerkLogin mode={mode} />
+  );
 }

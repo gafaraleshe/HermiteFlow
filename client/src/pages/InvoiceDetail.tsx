@@ -14,12 +14,13 @@ import {
 } from "lucide-react";
 import { useLocation, useParams } from "wouter";
 import { toast } from "sonner";
+import { downloadPdf } from "@/lib/download";
 
-function formatCurrency(value: number | string): string {
+function formatMoney(value: number | string, currency: string): string {
   const num = typeof value === "string" ? parseFloat(value) : value;
   return new Intl.NumberFormat("en-GB", {
     style: "currency",
-    currency: "GBP",
+    currency,
   }).format(num);
 }
 
@@ -51,19 +52,16 @@ export default function InvoiceDetailPage() {
 
   const generatePdf = trpc.invoice.generatePdf.useMutation({
     onSuccess: data => {
-      if (data.pdfPath) {
-        window.open(data.pdfPath, "_blank");
-      }
-      toast.success("PDF generated successfully");
-      utils.invoice.getById.invalidate({ id: invoiceId });
+      downloadPdf(data.filename, data.base64);
     },
     onError: err => toast.error(err.message),
   });
 
   const sendEmail = trpc.invoice.sendEmail.useMutation({
     onSuccess: data => {
-      toast.success(`Invoice sent to ${data.sentTo}`);
-      utils.invoice.getById.invalidate({ id: invoiceId });
+      toast.success(`Sent to ${data.sentTo}`);
+      utils.invoice.invalidate();
+      utils.dashboard.invalidate();
     },
     onError: err => toast.error(err.message),
   });
@@ -71,7 +69,8 @@ export default function InvoiceDetailPage() {
   const updateStatus = trpc.invoice.updateStatus.useMutation({
     onSuccess: () => {
       toast.success("Status updated");
-      utils.invoice.getById.invalidate({ id: invoiceId });
+      utils.invoice.invalidate();
+      utils.dashboard.invalidate();
     },
     onError: err => toast.error(err.message),
   });
@@ -108,18 +107,23 @@ export default function InvoiceDetailPage() {
     );
   }
 
+  const formatCurrency = (v: number | string) =>
+    formatMoney(v, invoice.currency);
+  const awaiting = invoice.status === "sent" || invoice.status === "overdue";
+
   return (
     <div className="space-y-6 max-w-4xl">
       {/* Header */}
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <Button
           variant="ghost"
           size="icon"
+          aria-label="Back to invoices"
           onClick={() => setLocation("/invoices")}
         >
           <ArrowLeft className="h-4 w-4" />
         </Button>
-        <div className="flex-1">
+        <div className="min-w-[200px] flex-1">
           <div className="flex items-center gap-3">
             <h1 className="text-2xl font-bold tracking-tight font-mono">
               {invoice.number}
@@ -136,7 +140,7 @@ export default function InvoiceDetailPage() {
             {invoice.clientCompany ? `(${invoice.clientCompany})` : ""}
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           {invoice.status === "draft" && (
             <Button
               variant="outline"
@@ -154,28 +158,35 @@ export default function InvoiceDetailPage() {
             disabled={generatePdf.isPending}
           >
             <Download className="h-4 w-4 mr-1.5" />
-            {generatePdf.isPending ? "Generating..." : "PDF"}
+            {generatePdf.isPending ? "Preparing…" : "Download PDF"}
           </Button>
           <Button
-            variant="outline"
+            variant={invoice.status === "draft" ? "default" : "outline"}
             size="sm"
-            onClick={() => sendEmail.mutate({ id: invoice.id })}
+            onClick={() =>
+              sendEmail.mutate({ id: invoice.id, reminder: awaiting })
+            }
             disabled={sendEmail.isPending}
           >
             <Mail className="h-4 w-4 mr-1.5" />
-            {sendEmail.isPending ? "Sending..." : "Send"}
+            {sendEmail.isPending
+              ? "Sending…"
+              : awaiting
+                ? "Send reminder"
+                : invoice.status === "paid"
+                  ? "Send copy"
+                  : "Send invoice"}
           </Button>
-          {invoice.status !== "paid" && (
+          {awaiting && (
             <Button
               size="sm"
               onClick={() =>
                 updateStatus.mutate({ id: invoice.id, status: "paid" })
               }
               disabled={updateStatus.isPending}
-              className="bg-emerald-600 hover:bg-emerald-700"
             >
               <CheckCircle className="h-4 w-4 mr-1.5" />
-              Mark Paid
+              Mark as paid
             </Button>
           )}
         </div>
@@ -185,48 +196,50 @@ export default function InvoiceDetailPage() {
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         <Card className="md:col-span-2">
           <CardHeader>
-            <CardTitle className="text-base">Line Items</CardTitle>
+            <CardTitle className="text-base">Line items</CardTitle>
           </CardHeader>
           <CardContent>
-            <table className="w-full">
-              <thead>
-                <tr className="border-b">
-                  <th className="text-left text-xs font-medium text-muted-foreground uppercase tracking-wider py-2 px-2">
-                    Description
-                  </th>
-                  <th className="text-center text-xs font-medium text-muted-foreground uppercase tracking-wider py-2 px-2">
-                    Qty
-                  </th>
-                  <th className="text-right text-xs font-medium text-muted-foreground uppercase tracking-wider py-2 px-2">
-                    Unit Price
-                  </th>
-                  <th className="text-right text-xs font-medium text-muted-foreground uppercase tracking-wider py-2 px-2">
-                    Amount
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {invoice.lineItems.map((item: any, idx: number) => (
-                  <tr key={idx} className="border-b last:border-0">
-                    <td className="py-3 px-2 text-sm">{item.description}</td>
-                    <td className="py-3 px-2 text-sm text-center font-mono">
-                      {Number(item.quantity).toFixed(2)}
-                    </td>
-                    <td className="py-3 px-2 text-sm text-right font-mono">
-                      {formatCurrency(item.unitPrice)}
-                    </td>
-                    <td className="py-3 px-2 text-sm text-right font-mono font-medium">
-                      {formatCurrency(item.amount)}
-                    </td>
+            <div className="overflow-x-auto">
+              <table className="w-full">
+                <thead>
+                  <tr className="border-b">
+                    <th className="text-left text-xs font-medium text-muted-foreground uppercase tracking-wider py-2 px-2">
+                      Description
+                    </th>
+                    <th className="text-center text-xs font-medium text-muted-foreground uppercase tracking-wider py-2 px-2">
+                      Qty
+                    </th>
+                    <th className="text-right text-xs font-medium text-muted-foreground uppercase tracking-wider py-2 px-2">
+                      Unit Price
+                    </th>
+                    <th className="text-right text-xs font-medium text-muted-foreground uppercase tracking-wider py-2 px-2">
+                      Amount
+                    </th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {invoice.lineItems.map((item: any, idx: number) => (
+                    <tr key={idx} className="border-b last:border-0">
+                      <td className="py-3 px-2 text-sm">{item.description}</td>
+                      <td className="py-3 px-2 text-sm text-center font-mono">
+                        {Number(item.quantity)}
+                      </td>
+                      <td className="py-3 px-2 text-sm text-right font-mono">
+                        {formatCurrency(item.unitPrice)}
+                      </td>
+                      <td className="py-3 px-2 text-sm text-right font-mono font-medium">
+                        {formatCurrency(item.amount)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
 
             <Separator className="my-4" />
 
             <div className="flex justify-end">
-              <div className="w-64 space-y-2">
+              <div className="w-full max-w-64 space-y-2">
                 <div className="flex justify-between text-sm">
                   <span className="text-muted-foreground">Subtotal</span>
                   <span className="font-mono">
@@ -235,7 +248,7 @@ export default function InvoiceDetailPage() {
                 </div>
                 <div className="flex justify-between text-sm">
                   <span className="text-muted-foreground">
-                    VAT ({Number(invoice.taxRate).toFixed(0)}%)
+                    VAT ({Number(invoice.taxRate)}%)
                   </span>
                   <span className="font-mono">
                     {formatCurrency(invoice.taxAmount)}
@@ -324,7 +337,9 @@ export default function InvoiceDetailPage() {
                 <CardTitle className="text-base">Notes</CardTitle>
               </CardHeader>
               <CardContent>
-                <p className="text-sm text-muted-foreground">{invoice.notes}</p>
+                <p className="whitespace-pre-wrap text-sm text-muted-foreground">
+                  {invoice.notes}
+                </p>
               </CardContent>
             </Card>
           )}
@@ -335,14 +350,18 @@ export default function InvoiceDetailPage() {
               size="sm"
               className="w-full"
               onClick={() => {
-                if (confirm("Are you sure you want to delete this invoice?")) {
+                if (
+                  confirm(
+                    `Delete invoice ${invoice.number}? This can't be undone.`
+                  )
+                ) {
                   deleteInvoice.mutate({ id: invoice.id });
                 }
               }}
               disabled={deleteInvoice.isPending}
             >
               <Trash2 className="h-4 w-4 mr-1.5" />
-              Delete Invoice
+              Delete invoice
             </Button>
           )}
         </div>

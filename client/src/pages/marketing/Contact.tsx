@@ -1,198 +1,209 @@
-import { useState } from "react";
-import { toast } from "sonner";
-import { Container, Eyebrow, MButton } from "@/marketing/primitives";
-import {
-  Mail,
-  MessageSquare,
-  Building2,
-  ArrowRight,
-  Check,
-} from "lucide-react";
+import { useRef, useState } from "react";
+import { Check } from "lucide-react";
+import { CONTACT_EMAIL } from "@shared/contact";
+import { Container, MButton } from "@/marketing/primitives";
 
 const inputClass =
-  "w-full rounded-lg border border-[var(--mkt-hairline)] bg-[var(--mkt-surface-1)] px-3.5 py-2.5 text-[14px] text-[var(--mkt-ink)] placeholder:text-[var(--mkt-ink-tertiary)] transition-colors focus:border-[var(--mkt-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--mkt-primary-focus)]/30";
+  "w-full rounded-[var(--radius-action)] border border-[var(--mkt-hairline-strong)] bg-[var(--mkt-canvas)] px-3.5 py-2.5 text-[16px] text-[var(--mkt-ink)] placeholder:text-[var(--mkt-ink-tertiary)] transition-colors focus:border-[var(--accent)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)] aria-[invalid=true]:border-[var(--danger)]";
+const labelClass =
+  "mb-1.5 block text-[14px] font-medium text-[var(--mkt-ink-muted)]";
 
-const labelClass = "mb-1.5 block text-[13px] font-medium text-[var(--mkt-ink-muted)]";
-
-const channels = [
-  {
-    icon: Mail,
-    title: "Email us",
-    body: "We reply to every message within one business day.",
-    value: "hello@hermitelabs.com",
-  },
-  {
-    icon: MessageSquare,
-    title: "Sales",
-    body: "Talk through plans, migrations, and volume pricing.",
-    value: "sales@hermitelabs.com",
-  },
-  {
-    icon: Building2,
-    title: "Office",
-    body: "Drop by — coffee's on us.",
-    value: "12 Old Street, London EC1V",
-  },
+const TOPICS = [
+  "Getting started",
+  "Pricing and billing",
+  "Something isn't working",
+  "Connecting my booking site",
+  "Something else",
 ];
 
-export default function Contact() {
-  const [submitted, setSubmitted] = useState(false);
+type Status =
+  | { kind: "idle" | "sending" | "sent" }
+  | { kind: "error"; message: string; field?: string };
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    setSubmitted(true);
-    toast.success("Thanks! We'll be in touch within one business day.");
-  };
+export default function Contact() {
+  const [status, setStatus] = useState<Status>({ kind: "idle" });
+  const form = useRef<HTMLFormElement>(null);
+
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (status.kind === "sending") return;
+    const data = Object.fromEntries(new FormData(event.currentTarget));
+    setStatus({ kind: "sending" });
+    try {
+      const res = await fetch("/api/contact", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...data, site: "hermiteflow" }),
+      });
+      const body = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        message?: string;
+        field?: string;
+      } | null;
+      if (res.ok && body?.ok) return setStatus({ kind: "sent" });
+      setStatus({
+        kind: "error",
+        message:
+          body?.message ??
+          `Your message wasn't sent. Please email ${CONTACT_EMAIL} instead.`,
+        field: body?.field,
+      });
+      if (body?.field)
+        form.current
+          ?.querySelector<HTMLElement>(`[name="${body.field}"]`)
+          ?.focus();
+    } catch {
+      setStatus({
+        kind: "error",
+        message: `We couldn't reach the server, so your message wasn't sent. Check your connection, or email ${CONTACT_EMAIL}.`,
+      });
+    }
+  }
+
+  const invalid = (name: string) =>
+    status.kind === "error" && status.field === name
+      ? { "aria-invalid": true, "aria-describedby": "contact-error" }
+      : {};
 
   return (
-    <>
-      <section className="relative overflow-hidden pt-20 pb-12">
-        <div
-          className="pointer-events-none absolute -top-40 left-1/2 h-[420px] w-[720px] -translate-x-1/2 rounded-full opacity-25 blur-[120px]"
-          style={{
-            background:
-              "radial-gradient(circle, rgba(94,106,210,0.5), transparent 70%)",
-          }}
-        />
-        <Container className="relative flex flex-col items-center text-center">
-          <Eyebrow>Contact</Eyebrow>
-          <h1 className="mkt-display mt-4 max-w-[18ch] text-[clamp(36px,6vw,60px)] text-[var(--mkt-ink)]">
-            Let's talk about getting you paid
+    <section className="pt-16 pb-28 sm:pt-24">
+      <Container className="grid gap-12 lg:grid-cols-[1fr_1.2fr] lg:gap-20">
+        <div>
+          <h1 className="mkt-display max-w-[12ch] text-[clamp(36px,6vw,60px)] text-[var(--mkt-ink)]">
+            Ask us anything
           </h1>
-          <p className="mt-5 max-w-[52ch] text-[18px] leading-relaxed text-[var(--mkt-ink-subtle)]">
-            Questions about plans, a migration, or just want a demo? Send us a
-            note and a real human will get back to you.
+          <p className="mt-5 max-w-[44ch] text-[17px] leading-relaxed text-[var(--mkt-ink-subtle)]">
+            Your message goes straight to the person who builds HermiteFlow, and
+            the reply comes to your inbox.
           </p>
-        </Container>
-      </section>
+          <p className="mt-10 text-[14px] text-[var(--mkt-ink-subtle)]">
+            Prefer email?
+          </p>
+          <a
+            href={`mailto:${CONTACT_EMAIL}`}
+            className="mt-1 inline-block text-[17px] text-[var(--mkt-ink)] underline decoration-[var(--accent)] underline-offset-4"
+          >
+            {CONTACT_EMAIL}
+          </a>
+        </div>
 
-      <section className="pb-28">
-        <Container>
-          <div className="grid grid-cols-1 gap-10 lg:grid-cols-[1fr_1.2fr]">
-            {/* Channels */}
-            <div className="space-y-4">
-              {channels.map(c => (
-                <div key={c.title} className="mkt-panel rounded-xl p-6">
-                  <div className="flex items-center gap-3">
-                    <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--mkt-hairline)] bg-[var(--mkt-surface-2)] text-[var(--mkt-primary-hover)]">
-                      <c.icon className="h-[18px] w-[18px]" />
-                    </div>
-                    <h3 className="text-[16px] font-medium text-[var(--mkt-ink)]">
-                      {c.title}
-                    </h3>
-                  </div>
-                  <p className="mt-3 text-[14px] leading-relaxed text-[var(--mkt-ink-subtle)]">
-                    {c.body}
-                  </p>
-                  <p className="mt-2 text-[14px] font-medium text-[var(--mkt-ink-muted)]">
-                    {c.value}
-                  </p>
-                </div>
-              ))}
+        <div className="mkt-panel rounded-[var(--radius-surface)] p-6 sm:p-9">
+          {status.kind === "sent" ? (
+            <div
+              role="status"
+              className="flex min-h-[420px] flex-col items-start justify-center"
+            >
+              <Check className="h-8 w-8 text-[var(--accent)]" />
+              <h2 className="mkt-display mt-5 text-[28px] text-[var(--mkt-ink)]">
+                Message sent
+              </h2>
+              <p className="mt-3 max-w-[40ch] text-[16px] text-[var(--mkt-ink-subtle)]">
+                Thanks for writing. We&apos;ll reply to the email address you
+                gave.
+              </p>
+              <MButton
+                variant="secondary"
+                className="mt-7"
+                onClick={() => setStatus({ kind: "idle" })}
+              >
+                Send another
+              </MButton>
             </div>
-
-            {/* Form */}
-            <div className="mkt-panel rounded-2xl p-7 sm:p-9">
-              {submitted ? (
-                <div className="flex min-h-[420px] flex-col items-center justify-center text-center">
-                  <div className="flex h-14 w-14 items-center justify-center rounded-full bg-[var(--mkt-success)]/15 text-[var(--mkt-success-ink)]">
-                    <Check className="h-7 w-7" />
-                  </div>
-                  <h3 className="mkt-display mt-5 text-[26px] text-[var(--mkt-ink)]">
-                    Message sent
-                  </h3>
-                  <p className="mt-3 max-w-[40ch] text-[15px] text-[var(--mkt-ink-subtle)]">
-                    Thanks for reaching out. We'll get back to you within one
-                    business day.
-                  </p>
-                  <MButton
-                    variant="secondary"
-                    className="mt-6"
-                    onClick={() => setSubmitted(false)}
-                  >
-                    Send another message
-                  </MButton>
+          ) : (
+            <form ref={form} onSubmit={submit} className="space-y-5">
+              <div className="grid gap-5 sm:grid-cols-2">
+                <div>
+                  <label className={labelClass} htmlFor="name">
+                    Your name
+                  </label>
+                  <input
+                    id="name"
+                    name="name"
+                    required
+                    maxLength={120}
+                    autoComplete="name"
+                    className={inputClass}
+                    {...invalid("name")}
+                  />
                 </div>
-              ) : (
-                <form onSubmit={handleSubmit} className="space-y-5">
-                  <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
-                    <div>
-                      <label className={labelClass} htmlFor="name">
-                        Full name
-                      </label>
-                      <input
-                        id="name"
-                        required
-                        placeholder="Jane Doe"
-                        className={inputClass}
-                      />
-                    </div>
-                    <div>
-                      <label className={labelClass} htmlFor="email">
-                        Work email
-                      </label>
-                      <input
-                        id="email"
-                        type="email"
-                        required
-                        placeholder="jane@company.com"
-                        className={inputClass}
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
-                    <div>
-                      <label className={labelClass} htmlFor="company">
-                        Company
-                      </label>
-                      <input
-                        id="company"
-                        placeholder="Acme Inc."
-                        className={inputClass}
-                      />
-                    </div>
-                    <div>
-                      <label className={labelClass} htmlFor="topic">
-                        I'm interested in
-                      </label>
-                      <select id="topic" className={inputClass}>
-                        <option>Getting started</option>
-                        <option>Pricing & plans</option>
-                        <option>Migrating from another tool</option>
-                        <option>A product demo</option>
-                        <option>Something else</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className={labelClass} htmlFor="message">
-                      How can we help?
-                    </label>
-                    <textarea
-                      id="message"
-                      required
-                      rows={5}
-                      placeholder="Tell us a little about your team and what you're looking for…"
-                      className={`${inputClass} resize-none`}
-                    />
-                  </div>
-
-                  <MButton size="lg" className="w-full">
-                    Send message
-                    <ArrowRight className="h-4 w-4" />
-                  </MButton>
-                  <p className="text-center text-[12px] text-[var(--mkt-ink-tertiary)]">
-                    By submitting, you agree to our privacy policy. We'll never
-                    share your details.
-                  </p>
-                </form>
+                <div>
+                  <label className={labelClass} htmlFor="email">
+                    Email
+                  </label>
+                  <input
+                    id="email"
+                    name="email"
+                    type="email"
+                    required
+                    maxLength={254}
+                    autoComplete="email"
+                    className={inputClass}
+                    {...invalid("email")}
+                  />
+                </div>
+              </div>
+              <div>
+                <label className={labelClass} htmlFor="topic">
+                  What&apos;s it about?
+                </label>
+                <select id="topic" name="topic" className={inputClass}>
+                  {TOPICS.map(t => (
+                    <option key={t}>{t}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className={labelClass} htmlFor="message">
+                  Message
+                </label>
+                <textarea
+                  id="message"
+                  name="message"
+                  required
+                  minLength={10}
+                  maxLength={5000}
+                  rows={6}
+                  className={`${inputClass} resize-y`}
+                  {...invalid("message")}
+                />
+              </div>
+              {/* Honeypot: off-screen, skipped by keyboards and screen readers. */}
+              <div className="absolute -left-[9999px]" aria-hidden="true">
+                <label htmlFor="website">Leave this empty</label>
+                <input
+                  id="website"
+                  name="website"
+                  tabIndex={-1}
+                  autoComplete="off"
+                />
+              </div>
+              {status.kind === "error" && (
+                <p
+                  id="contact-error"
+                  role="alert"
+                  className="border-l-2 border-[var(--danger)] pl-3 text-[14px] text-[var(--mkt-ink)]"
+                >
+                  {status.message}
+                </p>
               )}
-            </div>
-          </div>
-        </Container>
-      </section>
-    </>
+              <MButton
+                size="lg"
+                className="w-full"
+                disabled={status.kind === "sending"}
+              >
+                {status.kind === "sending" ? "Sending…" : "Send message"}
+              </MButton>
+              <p className="text-[13px] text-[var(--mkt-ink-subtle)]">
+                We use your details only to reply. See the{" "}
+                <a href="/privacy" className="underline underline-offset-4">
+                  privacy policy
+                </a>
+                .
+              </p>
+            </form>
+          )}
+        </div>
+      </Container>
+    </section>
   );
 }

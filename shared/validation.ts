@@ -37,7 +37,8 @@ export const createInvoiceSchema = z.object({
   clientId: z.string().uuid("Client is required"),
   issueDate: z.number().int().positive("Issue date is required"), // UTC timestamp ms
   dueDate: z.number().int().positive("Due date is required"), // UTC timestamp ms
-  vatRate: z.number().min(0).max(100).default(20),
+  /** Omit to use the workspace's default VAT rate. */
+  vatRate: z.number().min(0).max(100).optional(),
   notes: z.string().optional().nullable(),
   lineItems: z
     .array(lineItemSchema)
@@ -81,7 +82,9 @@ export const invoiceListQuerySchema = listQuerySchema.extend({
 export const sendInvoiceEmailSchema = z.object({
   id: z.string().uuid(),
   to: z.string().email().optional(), // Override client email
-  message: z.string().optional(),
+  message: z.string().max(5000).optional(),
+  /** Send as a payment reminder for an invoice already sent. */
+  reminder: z.boolean().optional(),
 });
 
 // ─── Booking Schemas (CRM) ──────────────────────────────────────────────────
@@ -141,6 +144,35 @@ export const convertBookingSchema = z.object({
 
 export const createOrganizationSchema = z.object({
   name: z.string().min(1, "Name is required").max(255),
+});
+
+const optionalText = (max: number) =>
+  z
+    .string()
+    .trim()
+    .max(max)
+    .transform(v => v || null)
+    .nullable()
+    .optional();
+
+export const updateOrganizationSchema = z.object({
+  name: z.string().trim().min(1, "Name is required").max(255).optional(),
+  billingEmail: z
+    .union([
+      z.literal(""),
+      z.string().trim().email("Invalid email address").max(320),
+    ])
+    .transform(v => v || null)
+    .nullable()
+    .optional(),
+  address: optionalText(500),
+  vatNumber: optionalText(32),
+  paymentDetails: optionalText(1000),
+  defaultVatRate: z.number().min(0).max(100).optional(),
+});
+
+export const checkoutSchema = z.object({
+  interval: z.enum(["monthly", "annual"]),
 });
 
 export const switchOrganizationSchema = z.object({
