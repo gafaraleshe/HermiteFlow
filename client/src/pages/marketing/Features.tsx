@@ -1,11 +1,16 @@
 import type { ReactNode } from "react";
 import { getSignupUrl } from "@/const";
 import { Container, MButton } from "@/marketing/primitives";
-import {
-  BookingToInvoiceMock,
-  InvoiceComposerMock,
-  ProductDashboardMock,
-} from "@/marketing/mockups";
+import { InvoiceDocument } from "@/components/InvoiceDocument";
+import { MonthlyChart } from "@/components/MonthlyChart";
+import { BookingToInvoiceMock, Panel } from "@/marketing/mockups";
+
+const SAMPLE_MONTHS = [
+  1800, 2400, 1250, 3100, 2750, 4200, 5100, 4650, 3900, 2600, 3300, 4180,
+].map((amount, i) => ({
+  month: `2026-${String(i + 1).padStart(2, "0")}`,
+  amount,
+}));
 
 const sections: {
   title: string;
@@ -15,14 +20,85 @@ const sections: {
 }[] = [
   {
     title: "Invoices that add up",
-    body: "Pick a client, add what you did, and the subtotal, VAT and total follow. Numbers run in order for your workspace.",
+    body: "See the finished invoice while you write it. Discounts, mixed VAT rates and part payments are worked out to the penny.",
     points: [
-      "Set your usual VAT rate once, change it on any invoice",
-      "PDF with your business name, address, VAT number and payment details",
-      "Emailed with the PDF attached; replies go to your address",
-      "One click sends a reminder when payment is late",
+      "Your logo, numbering, currency and usual notes filled in",
+      "Things you've billed before suggested as you type",
+      "Duplicate any invoice, or repeat it weekly, monthly, quarterly or yearly",
+      "PDF attached to the email, with replies going to your address",
     ],
-    visual: <InvoiceComposerMock />,
+    visual: (
+      <InvoiceDocument
+        seller={{
+          name: "North Light Studio",
+          address: "12 Example Street\nLondon",
+          vatNumber: "GB 000 0000 00",
+          paymentDetails: "Sort code 00-00-00, account 00000000",
+        }}
+        invoice={{
+          number: "INV-2026-042",
+          status: "sent",
+          currency: "GBP",
+          issueDate: "2026-06-01",
+          dueDate: "2026-06-15",
+          reference: "PO 1187",
+          taxRate: 20,
+          discountType: "percent",
+          discountValue: 10,
+          amountPaid: 900,
+          clientName: "Harbour Press",
+          lineItems: [
+            { description: "Book launch film", quantity: 1, unitPrice: 2400 },
+            { description: "Portraits", quantity: 6, unitPrice: 95 },
+            {
+              description: "Printed photo book",
+              quantity: 20,
+              unitPrice: 18,
+              taxRate: 0,
+            },
+          ],
+        }}
+      />
+    ),
+  },
+  {
+    title: "Paid sooner",
+    body: "Clients get a page of their own for each invoice, with no account to make. You see when they open it.",
+    points: [
+      "Automatic reminders before and after the due date, on the days you pick",
+      "Deposits and part payments, with the balance kept up to date",
+      "A Pay now button for your own Stripe, PayPal or bank payment page",
+      "An activity log on every invoice: sent, opened, reminded, paid",
+    ],
+    visual: (
+      <Panel>
+        <ol className="space-y-5">
+          {[
+            ["Paid in full", "18 June, bank transfer"],
+            ["Reminder sent", "18 June, automatic"],
+            ["Deposit recorded", "4 June, £900.00"],
+            ["Client opened the online invoice", "1 June, 11:40"],
+            ["Emailed", "1 June, 09:12"],
+          ].map(([what, when], i) => (
+            <li key={what} className="flex gap-4">
+              <span
+                className="mt-2 h-2 w-2 shrink-0 rounded-full"
+                style={{
+                  background:
+                    i === 0 ? "var(--accent)" : "var(--mkt-hairline-strong)",
+                }}
+              />
+              <span className="text-[16px] text-[var(--mkt-ink)]">
+                {what}
+                <span className="block text-[14px] text-[var(--mkt-ink-subtle)]">
+                  {when}
+                </span>
+              </span>
+            </li>
+          ))}
+        </ol>
+      </Panel>
+    ),
   },
   {
     title: "From enquiry to invoice",
@@ -36,12 +112,22 @@ const sections: {
   },
   {
     title: "Know who owes you",
-    body: "The dashboard shows what you've been paid, what's outstanding and what's late. Sent invoices turn overdue by themselves after the due date.",
+    body: "The dashboard shows what has come in, what's still owed and how late it is.",
     points: [
-      "Draft, sent, overdue and paid at a glance",
-      "Every invoice listed on the client it belongs to",
+      "Money received, month by month",
+      "What's owed, split by how late it is",
+      "How long clients usually take to pay you",
+      "Everything exports to a spreadsheet for your accountant",
     ],
-    visual: <ProductDashboardMock />,
+    visual: (
+      <Panel>
+        <p className="mb-8 text-[15px] text-[var(--mkt-ink)]">
+          Money received{" "}
+          <span className="text-[var(--mkt-ink-subtle)]">(sample figures)</span>
+        </p>
+        <MonthlyChart data={SAMPLE_MONTHS} currency="GBP" />
+      </Panel>
+    ),
   },
 ];
 

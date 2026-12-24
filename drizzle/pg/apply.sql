@@ -66,6 +66,16 @@ CREATE TABLE "clients" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 
+CREATE TABLE "invoice_events" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"organization_id" uuid NOT NULL,
+	"invoice_id" uuid NOT NULL,
+	"type" varchar(32) NOT NULL,
+	"detail" text,
+	"dedupe_key" varchar(80),
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+
 CREATE TABLE "invoices" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"organization_id" uuid NOT NULL,
@@ -79,6 +89,15 @@ CREATE TABLE "invoices" (
 	"tax_rate" numeric(5, 2) DEFAULT '20.00' NOT NULL,
 	"tax_amount" numeric(14, 2) DEFAULT '0.00' NOT NULL,
 	"total" numeric(14, 2) DEFAULT '0.00' NOT NULL,
+	"discount_type" varchar(8),
+	"discount_value" numeric(14, 2) DEFAULT '0.00' NOT NULL,
+	"discount_amount" numeric(14, 2) DEFAULT '0.00' NOT NULL,
+	"amount_paid" numeric(14, 2) DEFAULT '0.00' NOT NULL,
+	"reference" varchar(120),
+	"public_token" varchar(64) DEFAULT replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '') NOT NULL,
+	"viewed_at" timestamp with time zone,
+	"view_count" integer DEFAULT 0 NOT NULL,
+	"reminders_enabled" boolean DEFAULT true NOT NULL,
 	"notes" text,
 	"pdf_path" text,
 	"stripe_payment_intent_id" varchar(255),
@@ -96,6 +115,7 @@ CREATE TABLE "line_items" (
 	"quantity" numeric(12, 2) DEFAULT '1.00' NOT NULL,
 	"unit_price" numeric(14, 2) NOT NULL,
 	"amount" numeric(14, 2) NOT NULL,
+	"tax_rate" numeric(5, 2),
 	"sort_order" integer DEFAULT 0 NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
@@ -120,6 +140,11 @@ CREATE TABLE "organizations" (
 	"address" text,
 	"vat_number" varchar(32),
 	"payment_details" text,
+	"payment_link_url" text,
+	"default_notes" text,
+	"invoice_prefix" varchar(12) DEFAULT 'INV' NOT NULL,
+	"auto_reminders" boolean DEFAULT false NOT NULL,
+	"reminder_days" jsonb DEFAULT '[-3,3,10]'::jsonb NOT NULL,
 	"invoice_seq" integer DEFAULT 0 NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
@@ -129,12 +154,32 @@ CREATE TABLE "payments" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"organization_id" uuid NOT NULL,
 	"invoice_id" uuid NOT NULL,
-	"provider" varchar(32) DEFAULT 'stripe' NOT NULL,
+	"provider" varchar(32) DEFAULT 'manual' NOT NULL,
 	"provider_ref" varchar(255),
 	"amount" numeric(14, 2) NOT NULL,
 	"currency" varchar(3) DEFAULT 'GBP' NOT NULL,
 	"status" "payment_status" DEFAULT 'pending' NOT NULL,
+	"paid_on" date DEFAULT current_date NOT NULL,
+	"method" varchar(32),
+	"reference" varchar(255),
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+
+CREATE TABLE "recurring_invoices" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"organization_id" uuid NOT NULL,
+	"client_id" uuid NOT NULL,
+	"frequency" varchar(12) NOT NULL,
+	"anchor_day" integer NOT NULL,
+	"next_run_date" date NOT NULL,
+	"end_date" date,
+	"auto_send" boolean DEFAULT false NOT NULL,
+	"active" boolean DEFAULT true NOT NULL,
+	"template" jsonb NOT NULL,
+	"last_invoice_id" uuid,
+	"last_error" text,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 
 CREATE TABLE "subscriptions" (
@@ -171,6 +216,8 @@ ALTER TABLE "bookings" ADD CONSTRAINT "bookings_organization_id_organizations_id
 ALTER TABLE "bookings" ADD CONSTRAINT "bookings_client_id_clients_id_fk" FOREIGN KEY ("client_id") REFERENCES "public"."clients"("id") ON DELETE set null ON UPDATE no action;
 ALTER TABLE "bookings" ADD CONSTRAINT "bookings_invoice_id_invoices_id_fk" FOREIGN KEY ("invoice_id") REFERENCES "public"."invoices"("id") ON DELETE set null ON UPDATE no action;
 ALTER TABLE "clients" ADD CONSTRAINT "clients_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "invoice_events" ADD CONSTRAINT "invoice_events_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "invoice_events" ADD CONSTRAINT "invoice_events_invoice_id_invoices_id_fk" FOREIGN KEY ("invoice_id") REFERENCES "public"."invoices"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "invoices" ADD CONSTRAINT "invoices_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "invoices" ADD CONSTRAINT "invoices_client_id_clients_id_fk" FOREIGN KEY ("client_id") REFERENCES "public"."clients"("id") ON DELETE restrict ON UPDATE no action;
 ALTER TABLE "line_items" ADD CONSTRAINT "line_items_invoice_id_invoices_id_fk" FOREIGN KEY ("invoice_id") REFERENCES "public"."invoices"("id") ON DELETE cascade ON UPDATE no action;
@@ -178,6 +225,9 @@ ALTER TABLE "memberships" ADD CONSTRAINT "memberships_organization_id_organizati
 ALTER TABLE "memberships" ADD CONSTRAINT "memberships_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "payments" ADD CONSTRAINT "payments_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "payments" ADD CONSTRAINT "payments_invoice_id_invoices_id_fk" FOREIGN KEY ("invoice_id") REFERENCES "public"."invoices"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "recurring_invoices" ADD CONSTRAINT "recurring_invoices_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "recurring_invoices" ADD CONSTRAINT "recurring_invoices_client_id_clients_id_fk" FOREIGN KEY ("client_id") REFERENCES "public"."clients"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "recurring_invoices" ADD CONSTRAINT "recurring_invoices_last_invoice_id_invoices_id_fk" FOREIGN KEY ("last_invoice_id") REFERENCES "public"."invoices"("id") ON DELETE set null ON UPDATE no action;
 ALTER TABLE "subscriptions" ADD CONSTRAINT "subscriptions_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;
 CREATE UNIQUE INDEX "api_keys_hashed_idx" ON "api_keys" USING btree ("hashed_key");
 CREATE INDEX "api_keys_org_idx" ON "api_keys" USING btree ("organization_id");
@@ -187,7 +237,10 @@ CREATE INDEX "bookings_email_idx" ON "bookings" USING btree ("email");
 CREATE INDEX "bookings_created_idx" ON "bookings" USING btree ("created_at");
 CREATE INDEX "clients_org_idx" ON "clients" USING btree ("organization_id");
 CREATE INDEX "clients_email_idx" ON "clients" USING btree ("email");
+CREATE INDEX "invoice_events_invoice_idx" ON "invoice_events" USING btree ("invoice_id","created_at");
+CREATE UNIQUE INDEX "invoice_events_dedupe_idx" ON "invoice_events" USING btree ("invoice_id","dedupe_key");
 CREATE UNIQUE INDEX "invoices_org_number_idx" ON "invoices" USING btree ("organization_id","number");
+CREATE UNIQUE INDEX "invoices_public_token_idx" ON "invoices" USING btree ("public_token");
 CREATE INDEX "invoices_org_idx" ON "invoices" USING btree ("organization_id");
 CREATE INDEX "invoices_client_idx" ON "invoices" USING btree ("client_id");
 CREATE INDEX "invoices_status_idx" ON "invoices" USING btree ("status");
@@ -197,6 +250,8 @@ CREATE INDEX "memberships_user_idx" ON "memberships" USING btree ("user_id");
 CREATE UNIQUE INDEX "organizations_slug_idx" ON "organizations" USING btree ("slug");
 CREATE INDEX "payments_org_idx" ON "payments" USING btree ("organization_id");
 CREATE INDEX "payments_invoice_idx" ON "payments" USING btree ("invoice_id");
+CREATE INDEX "recurring_invoices_org_idx" ON "recurring_invoices" USING btree ("organization_id");
+CREATE INDEX "recurring_invoices_due_idx" ON "recurring_invoices" USING btree ("active","next_run_date");
 CREATE UNIQUE INDEX "subscriptions_org_idx" ON "subscriptions" USING btree ("organization_id");
 CREATE UNIQUE INDEX "webhook_events_provider_event_idx" ON "webhook_events" USING btree ("provider","event_id");
 
@@ -254,8 +309,10 @@ alter table public.api_keys       enable row level security;
 alter table public.subscriptions  enable row level security;
 alter table public.payments       enable row level security;
 alter table public.bookings       enable row level security;
--- No policy on purpose: only the server touches webhook bookkeeping.
+-- No policies on purpose: only the server touches these.
 alter table public.webhook_events enable row level security;
+alter table public.invoice_events enable row level security;
+alter table public.recurring_invoices enable row level security;
 
 -- A user can see/update only their own profile row.
 create policy users_self on public.users

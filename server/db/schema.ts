@@ -25,6 +25,7 @@ import {
   uniqueIndex,
   primaryKey,
 } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 
 /* ── enums ──────────────────────────────────────────────────────────────── */
 export const memberRole = pgEnum("member_role", [
@@ -101,6 +102,20 @@ export const organizations = pgTable(
     address: text("address"),
     vatNumber: varchar("vat_number", { length: 32 }),
     paymentDetails: text("payment_details"),
+    // Where clients can pay online, e.g. a Stripe, PayPal or bank payment page.
+    paymentLinkUrl: text("payment_link_url"),
+    // Copied onto each new invoice.
+    defaultNotes: text("default_notes"),
+    invoicePrefix: varchar("invoice_prefix", { length: 12 })
+      .default("INV")
+      .notNull(),
+    // Automatic reminders: off unless switched on. Days are relative to the due
+    // date, so -3 is three days before it.
+    autoReminders: boolean("auto_reminders").default(false).notNull(),
+    reminderDays: jsonb("reminder_days")
+      .$type<number[]>()
+      .default([-3, 3, 10])
+      .notNull(),
     // running counter used to mint sequential invoice numbers per org
     invoiceSeq: integer("invoice_seq").default(0).notNull(),
     ...timestamps,
@@ -184,6 +199,31 @@ export const invoices = pgTable(
     total: numeric("total", { precision: 14, scale: 2 })
       .default("0.00")
       .notNull(),
+    // "percent" or "amount"; the discount comes off before VAT.
+    discountType: varchar("discount_type", { length: 8 }).$type<
+      "percent" | "amount"
+    >(),
+    discountValue: numeric("discount_value", { precision: 14, scale: 2 })
+      .default("0.00")
+      .notNull(),
+    discountAmount: numeric("discount_amount", { precision: 14, scale: 2 })
+      .default("0.00")
+      .notNull(),
+    // Sum of this invoice's payments, kept in step by recalculateInvoice().
+    amountPaid: numeric("amount_paid", { precision: 14, scale: 2 })
+      .default("0.00")
+      .notNull(),
+    // The client's own reference, such as a purchase order number.
+    reference: varchar("reference", { length: 120 }),
+    // Unguessable part of the client's link, /i/<token>.
+    publicToken: varchar("public_token", { length: 64 })
+      .default(
+        sql`replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '')`
+      )
+      .notNull(),
+    viewedAt: timestamp("viewed_at", { withTimezone: true }),
+    viewCount: integer("view_count").default(0).notNull(),
+    remindersEnabled: boolean("reminders_enabled").default(true).notNull(),
     notes: text("notes"),
     pdfPath: text("pdf_path"),
     stripePaymentIntentId: varchar("stripe_payment_intent_id", { length: 255 }),
@@ -194,6 +234,7 @@ export const invoices = pgTable(
   },
   t => [
     uniqueIndex("invoices_org_number_idx").on(t.organizationId, t.number),
+    uniqueIndex("invoices_public_token_idx").on(t.publicToken),
     index("invoices_org_idx").on(t.organizationId),
     index("invoices_client_idx").on(t.clientId),
     index("invoices_status_idx").on(t.status),
@@ -215,6 +256,8 @@ export const lineItems = pgTable(
       .notNull(),
     unitPrice: numeric("unit_price", { precision: 14, scale: 2 }).notNull(),
     amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
+    // VAT % for this line when it differs from the invoice's rate.
+    taxRate: numeric("tax_rate", { precision: 5, scale: 2 }),
     sortOrder: integer("sort_order").default(0).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
@@ -308,7 +351,81 @@ export const subscriptions = pgTable(
   t => [uniqueIndex("subscriptions_org_idx").on(t.organizationId)]
 );
 
-/* ── payments (Stripe invoice payments) ─────────────────────────────────── */
+/* ── invoice events (the activity log, and one-send-only for reminders) ─── */
+export const invoiceEvents = pgTable(
+  "invoice_events",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    invoiceId: uuid("invoice_id")
+      .notNull()
+      .references(() => invoices.id, { onDelete: "cascade" }),
+    type: varchar("type", { length: 32 }).notNull(),
+    detail: text("detail"),
+    // Set when something may happen once only, e.g. "reminder:3:2026-12-31".
+    dedupeKey: varchar("dedupe_key", { length: 80 }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  t => [
+    index("invoice_events_invoice_idx").on(t.invoiceId, t.createdAt),
+    uniqueIndex("invoice_events_dedupe_idx").on(t.invoiceId, t.dedupeKey),
+  ]
+);
+
+/* ── recurring invoices ─────────────────────────────────────────────────── */
+export type InvoiceTemplate = {
+  currency: string;
+  vatRate: number;
+  discountType: "percent" | "amount" | null;
+  discountValue: number;
+  reference: string | null;
+  notes: string | null;
+  /** Days between the issue date and the due date. */
+  dueDays: number;
+  lineItems: {
+    description: string;
+    quantity: number;
+    unitPrice: number;
+    taxRate: number | null;
+  }[];
+};
+
+export const recurringInvoices = pgTable(
+  "recurring_invoices",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    clientId: uuid("client_id")
+      .notNull()
+      .references(() => clients.id, { onDelete: "cascade" }),
+    frequency: varchar("frequency", { length: 12 })
+      .$type<"weekly" | "monthly" | "quarterly" | "yearly">()
+      .notNull(),
+    anchorDay: integer("anchor_day").notNull(),
+    nextRunDate: date("next_run_date").notNull(),
+    endDate: date("end_date"),
+    autoSend: boolean("auto_send").default(false).notNull(),
+    active: boolean("active").default(true).notNull(),
+    template: jsonb("template").$type<InvoiceTemplate>().notNull(),
+    lastInvoiceId: uuid("last_invoice_id").references(() => invoices.id, {
+      onDelete: "set null",
+    }),
+    lastError: text("last_error"),
+    ...timestamps,
+  },
+  t => [
+    index("recurring_invoices_org_idx").on(t.organizationId),
+    index("recurring_invoices_due_idx").on(t.active, t.nextRunDate),
+  ]
+);
+
+/* ── payments (money received against an invoice) ───────────────────────── */
 export const payments = pgTable(
   "payments",
   {
@@ -319,11 +436,17 @@ export const payments = pgTable(
     invoiceId: uuid("invoice_id")
       .notNull()
       .references(() => invoices.id, { onDelete: "cascade" }),
-    provider: varchar("provider", { length: 32 }).default("stripe").notNull(),
+    provider: varchar("provider", { length: 32 }).default("manual").notNull(),
     providerRef: varchar("provider_ref", { length: 255 }),
     amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
     currency: varchar("currency", { length: 3 }).default("GBP").notNull(),
     status: paymentStatus("status").default("pending").notNull(),
+    // The day the money arrived, which may not be the day it was entered.
+    paidOn: date("paid_on")
+      .default(sql`current_date`)
+      .notNull(),
+    method: varchar("method", { length: 32 }),
+    reference: varchar("reference", { length: 255 }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
@@ -365,3 +488,5 @@ export type InsertBooking = typeof bookings.$inferInsert;
 export type ApiKey = typeof apiKeys.$inferSelect;
 export type Subscription = typeof subscriptions.$inferSelect;
 export type Payment = typeof payments.$inferSelect;
+export type InvoiceEvent = typeof invoiceEvents.$inferSelect;
+export type RecurringInvoice = typeof recurringInvoices.$inferSelect;

@@ -13,9 +13,11 @@ import { Container, MButton } from "@/marketing/primitives";
 
 /** Both plans have every feature; Pro removes the limits. */
 const included = [
-  "Invoices with VAT, numbering and PDF",
-  "Email delivery and payment reminders",
-  "Bookings pipeline, and booking to invoice in one step",
+  "Branded invoices with VAT, discounts and PDF",
+  "Online invoice page that shows when it's opened",
+  "Automatic reminders and repeating invoices",
+  "Deposits, part payments and fifteen currencies",
+  "Bookings that turn into invoices in one step",
   "API keys for your booking site",
 ];
 
@@ -30,11 +32,11 @@ const faqs = [
   },
   {
     q: "Can my clients pay the invoice online?",
-    a: "Not yet. Your bank or payment details go on every invoice and email, and you mark the invoice paid when the money arrives. We take no cut of it.",
+    a: "Yes, through your own payment page. Add a Stripe, PayPal, SumUp or bank payment link in Settings and it becomes a Pay now button on every invoice. You record the payment when it arrives, and we take no cut of it.",
   },
   {
     q: "Which currencies can I invoice in?",
-    a: "Invoices you create are in pounds sterling. You choose the VAT rate, including 0% if you aren't registered.",
+    a: "Pounds, euros, US dollars and twelve more. Your dashboard adds up your main currency and lists the others separately.",
   },
 ];
 

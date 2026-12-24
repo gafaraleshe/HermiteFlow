@@ -1,6 +1,5 @@
 import { cn } from "@/lib/utils";
 import { Link } from "wouter";
-import { motion, useReducedMotion } from "motion/react";
 import type { ComponentProps, ReactNode } from "react";
 
 /**
@@ -26,7 +25,11 @@ export function Container({
 }
 
 export function Eyebrow({ children }: { children: ReactNode }) {
-  return <span className="mkt-eyebrow text-[var(--mkt-primary-hover)]">{children}</span>;
+  return (
+    <span className="mkt-eyebrow text-[var(--mkt-primary-hover)]">
+      {children}
+    </span>
+  );
 }
 
 type ButtonVariant = "primary" | "secondary" | "ghost" | "inverse";
@@ -122,52 +125,6 @@ export function Pill({
     >
       {children}
     </span>
-  );
-}
-
-export function SectionHeading({
-  eyebrow,
-  title,
-  description,
-  align = "center",
-  className,
-}: {
-  eyebrow?: string;
-  title: ReactNode;
-  description?: ReactNode;
-  align?: "center" | "left";
-  className?: string;
-}) {
-  const reduce = useReducedMotion();
-  return (
-    <motion.div
-      initial={reduce ? false : { opacity: 0, y: 14 }}
-      whileInView={reduce ? undefined : { opacity: 1, y: 0 }}
-      viewport={{ once: true, margin: "-80px" }}
-      transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
-      className={cn(
-        "flex flex-col gap-4",
-        align === "center"
-          ? "items-center text-center"
-          : "items-start text-left",
-        className
-      )}
-    >
-      {eyebrow ? <Eyebrow>{eyebrow}</Eyebrow> : null}
-      <h2 className="mkt-display text-[clamp(28px,4vw,44px)] text-[var(--mkt-ink)] max-w-[20ch]">
-        {title}
-      </h2>
-      {description ? (
-        <p
-          className={cn(
-            "text-[17px] leading-relaxed text-[var(--mkt-ink-subtle)]",
-            align === "center" ? "max-w-[58ch]" : "max-w-[52ch]"
-          )}
-        >
-          {description}
-        </p>
-      ) : null}
-    </motion.div>
   );
 }
 

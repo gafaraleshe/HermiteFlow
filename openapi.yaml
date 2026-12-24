@@ -175,6 +175,7 @@ paths:
               - sent
               - paid
               - overdue
+              - void
         - name: client_id
           in: query
           schema:
@@ -263,7 +264,8 @@ paths:
     patch:
       tags:
         - Invoices
-      summary: Update an invoice (not allowed once paid)
+      summary: Update an invoice, or set `status` to sent, paid, draft or void (not
+        editable once paid)
       requestBody:
         required: true
         content:
@@ -292,7 +294,7 @@ paths:
     delete:
       tags:
         - Invoices
-      summary: Delete an invoice (not allowed once paid)
+      summary: Delete a draft. Void an invoice that has been sent instead
       responses:
         "200":
           description: OK
@@ -354,6 +356,68 @@ paths:
                     type: boolean
                   sentTo:
                     type: string
+        "404":
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /invoices/{id}/payments:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags:
+        - Invoices
+      summary: Record money received, in part or in full
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PaymentInput"
+      responses:
+        "201":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Invoice"
+        "400":
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /invoices/{id}/duplicate:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags:
+        - Invoices
+      summary: Create a new draft with the same client, lines and terms
+      responses:
+        "201":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Invoice"
         "404":
           description: Error
           content:
@@ -550,6 +614,30 @@ components:
           type: number
         unit_price:
           type: number
+        tax_rate:
+          type: number
+          description: VAT % for this line, when it differs from the invoice
+    PaymentInput:
+      type: object
+      required:
+        - amount
+      properties:
+        amount:
+          type: number
+          minimum: 0.01
+        paid_on:
+          type: string
+          format: date
+        method:
+          type: string
+          enum:
+            - bank_transfer
+            - card
+            - cash
+            - paypal
+            - other
+        reference:
+          type: string
     InvoiceInput:
       type: object
       required:
@@ -569,6 +657,22 @@ components:
         tax_rate:
           type: number
           description: VAT %. Defaults to the workspace's usual rate
+        currency:
+          type: string
+          description: Defaults to the workspace's currency
+        reference:
+          type: string
+          description: The client's reference, such as a PO number
+        discount_type:
+          type: string
+          enum:
+            - percent
+            - amount
+        discount_value:
+          type: number
+        reminders_enabled:
+          type: boolean
+          default: true
         notes:
           type: string
           nullable: true
@@ -608,6 +712,13 @@ components:
           type: string
         total:
           type: string
+        discountAmount:
+          type: string
+        amountPaid:
+          type: string
+        balance:
+          type: number
+          description: Still owed
         createdAt:
           type: string
           format: date-time

@@ -8,6 +8,7 @@
 // @ts-expect-error — the standalone build ships no type declarations.
 import PDFDocumentImpl from "pdfkit/js/pdfkit.standalone.js";
 import type PDFKit from "pdfkit";
+import { balanceDue, invoiceTotals } from "../shared/invoiceMath";
 
 const PDFDocument = PDFDocumentImpl as unknown as typeof PDFKit;
 
@@ -21,6 +22,10 @@ export interface InvoiceForPdf {
   taxRate: string;
   taxAmount: string;
   total: string;
+  reference?: string | null;
+  discountType?: "percent" | "amount" | null;
+  discountValue?: string;
+  amountPaid?: string;
   notes?: string | null;
   clientName?: string | null;
   clientEmail?: string | null;
@@ -35,6 +40,7 @@ export interface InvoiceForPdf {
     quantity: string;
     unitPrice: string;
     amount: string;
+    taxRate?: string | null;
   }[];
 }
 
@@ -44,6 +50,9 @@ export interface Seller {
   billingEmail?: string | null;
   vatNumber?: string | null;
   paymentDetails?: string | null;
+  paymentLinkUrl?: string | null;
+  /** data:image/png or data:image/jpeg */
+  logoUrl?: string | null;
 }
 
 export function formatMoney(value: string | number, currency = "GBP"): string {
@@ -139,7 +148,18 @@ export function renderInvoicePdf(
     // Header: seller on the left, invoice number on the right.
     const half = W / 2 - 15;
     const rightX = L + W / 2 + 15;
-    let leftY = text(seller.name, L, 50, {
+    let top = 50;
+    if (seller.logoUrl?.startsWith("data:image/")) {
+      try {
+        // As a data URL: this build of pdfkit doesn't recognise Node's Buffer.
+        doc.image(seller.logoUrl, L, 45, { fit: [160, 60] });
+        top = 116;
+      } catch {
+        // An unreadable logo must not stop an invoice going out.
+        console.warn("[pdf] the logo could not be drawn");
+      }
+    }
+    let leftY = text(seller.name, L, top, {
       size: 18,
       color: INK,
       bold: true,
@@ -165,6 +185,14 @@ export function renderInvoicePdf(
       width: half,
       align: "right",
     });
+    if (invoice.status === "void")
+      rightY = text("VOID", rightX, rightY + 2, {
+        size: 11,
+        color: "#b91c1c",
+        bold: true,
+        width: half,
+        align: "right",
+      });
     if (invoice.status === "paid")
       rightY = text("PAID", rightX, rightY + 2, {
         size: 11,
@@ -198,12 +226,13 @@ export function renderInvoicePdf(
     for (const [label, value] of [
       ["Issue date", formatDate(invoice.issueDate)],
       ["Due date", formatDate(invoice.dueDate)],
+      ...(invoice.reference ? [["Your reference", invoice.reference]] : []),
     ]) {
       text(label, rightX, dateY, { color: MUTED });
       dateY =
-        text(value, rightX, dateY, {
+        text(value, rightX + 80, dateY, {
           color: INK,
-          width: half,
+          width: half - 80,
           align: "right",
         }) + 4;
     }
@@ -265,7 +294,21 @@ export function renderInvoicePdf(
     }
 
     // Totals.
-    if (y + 80 > bottom()) {
+    const sums = invoiceTotals(
+      invoice.lineItems.map(li => ({
+        quantity: Number(li.quantity),
+        unitPrice: Number(li.unitPrice),
+        taxRate: li.taxRate == null ? null : Number(li.taxRate),
+      })),
+      {
+        taxRate: Number(invoice.taxRate),
+        discountType: invoice.discountType,
+        discountValue: Number(invoice.discountValue ?? 0),
+      }
+    );
+    const taxLines = sums.taxes.filter(t => t.rate > 0);
+    const paidSoFar = Number(invoice.amountPaid ?? 0);
+    if (y + 110 + taxLines.length * 18 > bottom()) {
       doc.addPage();
       y = 50;
     }
@@ -281,8 +324,26 @@ export function renderInvoicePdf(
       y += strong ? 24 : 18;
     };
     total("Subtotal", money(invoice.subtotal));
-    if (Number(invoice.taxRate) > 0)
-      total(`VAT (${Number(invoice.taxRate)}%)`, money(invoice.taxAmount));
+    if (sums.discountAmount > 0)
+      total(
+        invoice.discountType === "percent"
+          ? `Discount (${Number(invoice.discountValue)}%)`
+          : "Discount",
+        `-${money(sums.discountAmount)}`
+      );
+    // With more than one rate, UK invoices must show the net amount at each.
+    for (const t of taxLines)
+      total(
+        sums.taxes.length > 1
+          ? `VAT ${t.rate}% on ${money(t.net)}`
+          : `VAT (${t.rate}%)`,
+        money(t.tax)
+      );
+    const partPaid = invoice.status !== "paid" && paidSoFar > 0;
+    if (partPaid) {
+      total("Total", money(invoice.total));
+      total("Paid so far", `-${money(paidSoFar)}`);
+    }
     doc
       .moveTo(R - 230, y)
       .lineTo(R, y)
@@ -292,13 +353,23 @@ export function renderInvoicePdf(
     y += 9;
     total(
       invoice.status === "paid" ? "Total paid" : "Total due",
-      money(invoice.total),
+      money(partPaid ? balanceDue(invoice.total, paidSoFar) : invoice.total),
       true
     );
 
     // Payment details and notes flow, and may continue onto another page.
     for (const [label, value] of [
-      ["HOW TO PAY", invoice.status === "paid" ? null : seller.paymentDetails],
+      [
+        "HOW TO PAY",
+        invoice.status === "paid" || invoice.status === "void"
+          ? null
+          : [
+              seller.paymentDetails,
+              seller.paymentLinkUrl && `Pay online: ${seller.paymentLinkUrl}`,
+            ]
+              .filter(Boolean)
+              .join("\n\n"),
+      ],
       ["NOTES", invoice.notes],
     ] as const) {
       if (!value?.trim()) continue;

@@ -68,6 +68,26 @@ export function isoToMs(v: unknown, fallback?: number): number {
   return ms;
 }
 
+const lineTax = (li: Body) => {
+  const rate = li.tax_rate ?? li.taxRate;
+  return rate == null ? {} : { taxRate: Number(rate) };
+};
+
+/** Optional invoice fields, only those the caller sent. */
+function invoiceExtras(body: Body): Body {
+  const out: Body = {};
+  const take = (to: string, ...from: string[]) => {
+    const key = from.find(k => k in body);
+    if (key) out[to] = body[key];
+  };
+  take("currency", "currency");
+  take("reference", "reference");
+  take("discountType", "discount_type", "discountType");
+  take("discountValue", "discount_value", "discountValue");
+  take("remindersEnabled", "reminders_enabled", "remindersEnabled");
+  return out;
+}
+
 /** Map a REST invoice body (snake_case, ISO dates) → createInvoiceSchema shape. */
 export function toCreateInvoice(body: Body) {
   const now = Date.now();
@@ -78,11 +98,14 @@ export function toCreateInvoice(body: Body) {
     dueDate: isoToMs(body.due_date ?? body.dueDate, now + 30 * 86_400_000),
     // Left out: the workspace's default VAT rate applies.
     vatRate: body.tax_rate ?? body.vatRate,
-    notes: body.notes ?? null,
+    ...invoiceExtras(body),
+    // Left out: the workspace's default notes apply.
+    ...("notes" in body ? { notes: body.notes } : {}),
     lineItems: items.map(li => ({
       description: li.description,
       quantity: Number(li.quantity),
       unitPrice: Number(li.unit_price ?? li.unitPrice),
+      ...lineTax(li),
       ...((li.sort_order ?? li.sortOrder)
         ? { sortOrder: Number(li.sort_order ?? li.sortOrder) }
         : {}),
@@ -101,6 +124,7 @@ export function toUpdateInvoice(body: Body) {
     out.dueDate = isoToMs(body.due_date ?? body.dueDate);
   if ("tax_rate" in body || "vatRate" in body)
     out.vatRate = body.tax_rate ?? body.vatRate;
+  Object.assign(out, invoiceExtras(body));
   if ("notes" in body) out.notes = body.notes;
   if ("line_items" in body || "lineItems" in body) {
     const items = (body.line_items ?? body.lineItems ?? []) as Body[];
@@ -108,6 +132,7 @@ export function toUpdateInvoice(body: Body) {
       description: li.description,
       quantity: Number(li.quantity),
       unitPrice: Number(li.unit_price ?? li.unitPrice),
+      ...lineTax(li),
     }));
   }
   return out;
@@ -327,6 +352,33 @@ export function createRestApi(auth: RequestHandler = requireApiKey): Router {
           reminder: body.reminder === true,
         })
       );
+    })
+  );
+
+  api.post(
+    "/invoices/:id/payments",
+    asyncHandler(async (req, res) => {
+      const body = (req.body ?? {}) as Body;
+      res.status(201).json(
+        await callerFor(req, res).invoice.recordPayment({
+          invoiceId: req.params.id,
+          amount: Number(body.amount),
+          paidOn: (body.paid_on ?? body.paidOn) as string | undefined,
+          method: body.method as never,
+          reference: body.reference as string | undefined,
+        })
+      );
+    })
+  );
+
+  api.post(
+    "/invoices/:id/duplicate",
+    asyncHandler(async (req, res) => {
+      res
+        .status(201)
+        .json(
+          await callerFor(req, res).invoice.duplicate({ id: req.params.id })
+        );
     })
   );
 

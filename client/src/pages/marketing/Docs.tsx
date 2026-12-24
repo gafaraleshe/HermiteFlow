@@ -124,6 +124,8 @@ const ENDPOINTS: [string, string][] = [
   ["GET /invoices", "List invoices, or POST to create one"],
   ["GET /invoices/{id}", "One invoice. Also PATCH and DELETE"],
   ["POST /invoices/{id}/send", "Email it to the client"],
+  ["POST /invoices/{id}/payments", "Record money received"],
+  ["POST /invoices/{id}/duplicate", "Copy it to a new draft"],
   ["GET /invoices/{id}/pdf", "Download the PDF"],
   ["GET /dashboard/stats", "Paid, outstanding and overdue totals"],
 ];
@@ -261,8 +263,8 @@ export default function Docs() {
                 It stays a draft until you send it.
               </li>
               <li>
-                Open the invoice and choose <strong>Send invoice</strong>. Your
-                client gets an email with the PDF attached.
+                Open the invoice and choose <strong>Send</strong>. Your client
+                gets an email with the PDF attached.
               </li>
             </ol>
           </Section>
@@ -270,7 +272,7 @@ export default function Docs() {
           <Section id="invoices" icon={FileText} title="Invoices">
             <P>
               Invoices are numbered in order for your workspace, such as{" "}
-              <Code>INV-2026-001</Code>. Amounts are in pounds sterling.
+              <Code>INV-2026-001</Code>. You can change the prefix in Settings.
             </P>
             <FeatureList
               rows={[
@@ -280,14 +282,43 @@ export default function Docs() {
                   "Overdue",
                   "still unpaid after its due date. This is checked once a day.",
                 ],
-                ["Paid", "you marked it paid. It can't be edited after that."],
+                ["Paid", "the whole balance has been received."],
+                ["Void", "cancelled. It stays on record and nobody owes it."],
               ]}
             />
+            <H3>Getting paid</H3>
             <P>
-              Choose <strong>Send reminder</strong> on a sent or overdue invoice
-              to email the client again with the PDF. Reminders are never sent
-              without you. When the money arrives, choose{" "}
-              <strong>Mark as paid</strong>.
+              Choose <strong>Record payment</strong> when money arrives. Enter
+              less than the balance for a deposit or part payment. A payment
+              entered by mistake can be removed.
+            </P>
+            <P>
+              Every sent invoice has its own page for the client, linked from
+              the email. The invoice shows when they first opened it. Add a
+              payment page in <strong>Settings</strong> and the client gets a{" "}
+              <strong>Pay now</strong> button. HermiteFlow can&apos;t see that
+              payment, so record it yourself.
+            </P>
+            <H3>Reminders</H3>
+            <P>
+              Switch on automatic reminders in <strong>Settings</strong> and
+              pick the days, before or after the due date. They go out each
+              morning and stop when the invoice is paid. You can switch them off
+              for one invoice, or send one by hand with{" "}
+              <strong>Send again</strong>.
+            </P>
+            <H3>Repeating invoices</H3>
+            <P>
+              Open an invoice and choose <strong>Repeat this invoice</strong>{" "}
+              from its menu. New ones are created on the date you set, and
+              either emailed or left as drafts. Pause them under{" "}
+              <strong>Repeating</strong>.
+            </P>
+            <H3>Correcting a mistake</H3>
+            <P>
+              A sent invoice with no payments can go back to draft to be edited,
+              or be voided. Only drafts can be deleted, because a used invoice
+              number has to stay on record.
             </P>
           </Section>
 
@@ -385,7 +416,10 @@ export default function Docs() {
   }'`}</Pre>
             <P>
               Leave out <Code>tax_rate</Code> to use the VAT rate in your
-              settings.
+              settings. You can also send <Code>currency</Code>,{" "}
+              <Code>reference</Code>, <Code>discount_type</Code>,{" "}
+              <Code>discount_value</Code>, and a <Code>tax_rate</Code> on any
+              line.
             </P>
             <H3>Lists and errors</H3>
             <P>

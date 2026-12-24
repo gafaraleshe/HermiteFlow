@@ -5,6 +5,7 @@ import { sql } from "drizzle-orm";
 import { appRouter } from "../routers";
 import { billingEnabled, createBillingWebhook } from "../billing";
 import { createContactRouter } from "../contact";
+import { runDailyJob } from "../dailyJob";
 import { describeDbError, flagOverdueInvoicesAllOrgs } from "../db";
 import { createContext } from "./context";
 import { db, client, dbConfigError } from "../db/client";
@@ -81,7 +82,7 @@ export function createApp() {
         ];
         // The newest column: catches a database that is a migration behind.
         const newest = (await db.execute(
-          sql`select 1 from information_schema.columns where table_schema = 'public' and table_name = 'organizations' and column_name = 'payment_details'`
+          sql`select 1 from information_schema.columns where table_schema = 'public' and table_name = 'invoices' and column_name = 'public_token'`
         )) as unknown as unknown[];
         schemaApplied =
           newest.length > 0 && required.every(t => publicTables.includes(t));
@@ -128,7 +129,7 @@ export function createApp() {
       {
         name: "schema_applied",
         ok: schemaApplied,
-        fix: "On an empty database, open /api/bootstrap-db once or run drizzle/pg/apply.sql in the Supabase SQL Editor. On one that already has tables, run the newest file in drizzle/pg (0002_*.sql).",
+        fix: "On an empty database, open /api/bootstrap-db once or run drizzle/pg/apply.sql in the Supabase SQL Editor. On one that already has tables, run the newest file in drizzle/pg (0003_*.sql).",
       },
       {
         name: "users_id_is_varchar",
@@ -213,6 +214,19 @@ export function createApp() {
       const flagged = await flagOverdueInvoicesAllOrgs();
       res.json({ flagged });
     } catch (e) {
+      res.status(500).json({ error: describeDbError(e) });
+    }
+  });
+
+  /** Everything that runs once a day. Vercel sends the secret as a Bearer token. */
+  app.get("/api/jobs/daily", async (req, res) => {
+    const secret = process.env.CRON_SECRET;
+    if (!secret || req.headers.authorization !== `Bearer ${secret}`)
+      return res.status(401).json({ error: "unauthorized" });
+    try {
+      res.json(await runDailyJob());
+    } catch (e) {
+      console.error("[daily]", e);
       res.status(500).json({ error: describeDbError(e) });
     }
   });

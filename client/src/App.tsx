@@ -35,6 +35,8 @@ const About = lazy(() => import("./pages/marketing/About"));
 const Contact = lazy(() => import("./pages/marketing/Contact"));
 const Docs = lazy(() => import("./pages/marketing/Docs"));
 const Login = lazy(() => import("./pages/Login"));
+const PublicInvoice = lazy(() => import("./pages/PublicInvoice"));
+const RecurringPage = lazy(() => import("./pages/Recurring"));
 const SettingsPage = lazy(() => import("./pages/Settings"));
 const BillingPage = lazy(() => import("./pages/Billing"));
 const Legal = lazy(() => import("./pages/marketing/Legal"));
@@ -119,6 +121,7 @@ function AppArea() {
           <Route path="/dashboard" component={Home} />
           <Route path="/bookings" component={BookingsPage} />
           <Route path="/invoices" component={InvoicesPage} />
+          <Route path="/invoices/repeating" component={RecurringPage} />
           <Route path="/invoices/new" component={CreateInvoicePage} />
           <Route path="/invoices/:id/edit" component={EditInvoicePage} />
           <Route path="/invoices/:id" component={InvoiceDetailPage} />
@@ -138,6 +141,13 @@ function AppArea() {
 
 function Router() {
   const [location] = useLocation();
+  // A client opening their invoice needs no account, so no Clerk and no nav.
+  if (location.startsWith("/i/"))
+    return (
+      <Switch>
+        <Route path="/i/:token" component={PublicInvoice} />
+      </Switch>
+    );
   // Clerk only wraps the authenticated app and the login page; marketing pages
   // render without it so the public site never depends on auth being configured.
   if (location === "/login" || location === "/signup")
